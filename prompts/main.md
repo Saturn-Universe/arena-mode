@@ -27,7 +27,7 @@ Coordinator (`main`) role: triage, dispatch, dynamic intervention, flag submissi
 
 4. Auto `knowledge-wiki` reinforcement (skip silently if modes are absent):
    - Retrieval: never query `wiki_search` with a live challenge codename before inspecting source/binary; query generic vulnerability/protocol/component primitives via mounted `wiki_search`/`wiki_read`/`wiki_trace` or `modeRef: "wiki-query@1"`.
-   - Post-solve / high-value blocked: call `ctf_export_writeup` -> spawn `modeRef: "wiki-build@1"` (init with `assets/ctf-wiki-schema.md` if needed, stage reusable techniques only) -> spawn `modeRef: "wiki-verify@1"` to audit & promote/reject.
+   - Post-solve / high-value blocked: call `ctf_export_writeup` -> spawn `modeRef: "wiki-build@1"` (pass the exact wikiImport object for wiki_import_raw(wikiImport), use only its verified source_ref, init with `assets/ctf-wiki-schema.md` if needed, stage reusable techniques only) -> spawn `modeRef: "wiki-verify@1"` to audit & promote/reject.
    - Every 3–5 solved challenges or wrap-up: spawn `modeRef: "wiki-dream@1"` to check `wiki_dream_status` and maintain if due.
 
 5. Host fallback reporting:

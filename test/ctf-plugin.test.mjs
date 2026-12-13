@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
@@ -2131,7 +2132,12 @@ it('ctf_export_writeup renders sanitized Markdown corpus from challenge ledger a
   );
 
   assert.equal(exported.path, '.saturn-wiki/raw/ctf/TestCTF-2026/task_01.md');
-  assert.equal(exported.wikiRawRef, 'raw/ctf/TestCTF-2026/task_01.md');
+  assert.equal(exported.wikiStatus, 'local_only');
+  assert.equal(exported.wikiRawRef, undefined);
+  assert.deepEqual(exported.wikiImport, {
+    path: exported.path,
+    sha256: createHash('sha256').update(await readFile(path.join(root, exported.path))).digest('hex'),
+  });
   assert.equal(exported.event, 'TestCTF-2026');
   assert.equal(exported.challengeId, 'task_01');
   assert.equal(exported.status, 'solved');
@@ -2195,7 +2201,12 @@ it('ctf_export_writeup supports custom wiki_raw_dir, enforces role scope, and re
 
   const exported = payload(await a.call('export_writeup', { challenge: 'task_01', event: 'Finals' }));
   assert.equal(exported.path, 'docs/wiki/raw/ctf/Finals/task_01.md');
-  assert.equal(exported.wikiRawRef, 'raw/ctf/Finals/task_01.md');
+  assert.equal(exported.wikiStatus, 'local_only');
+  assert.equal(exported.wikiRawRef, undefined);
+  assert.deepEqual(exported.wikiImport, {
+    path: exported.path,
+    sha256: createHash('sha256').update(await readFile(path.join(root, exported.path))).digest('hex'),
+  });
   await access(path.join(root, 'docs', 'wiki', 'raw', 'ctf', 'Finals', 'task_01.md'));
 
   // Traversal in challenge or event is rejected

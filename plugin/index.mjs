@@ -2388,7 +2388,7 @@ export default {
 
     register(
       'ctf_export_writeup',
-      'Export a sanitized challenge ledger and methodology summary into the Knowledge Wiki raw corpus.',
+      'Export sanitized Markdown locally. Pass wikiImport unchanged to wiki-build wiki_import_raw before citing the returned Wiki source.',
       schema(
         {
           challenge: { ...string, maxLength: 512 },
@@ -2434,14 +2434,14 @@ export default {
           redact,
         });
         await atomicWrite(absolutePath, rendered.markdown);
-        const rawMarkerIndex = relativePath.indexOf('/raw/');
-        const wikiRawRef = rawMarkerIndex >= 0 ? relativePath.slice(rawMarkerIndex + 1) : undefined;
+        const sha256 = createHash('sha256').update(rendered.markdown).digest('hex');
         const hasSchemaTemplate = await access(bundledSchemaTemplatePath)
           .then(() => true)
           .catch(() => false);
         return {
           path: relativePath,
-          ...(wikiRawRef ? { wikiRawRef } : {}),
+          wikiStatus: 'local_only',
+          wikiImport: { path: relativePath, sha256 },
           event: eventSegment,
           challengeId: challenge.id,
           status: challenge.status,

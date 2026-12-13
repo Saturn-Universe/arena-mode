@@ -119,7 +119,7 @@ gdb_max_sessions_per_worker = 3
 当环境中同时安装了 `knowledge-wiki`（`wiki-query@1`、`wiki-build@1`、`wiki-verify@1`、`wiki-dream@1`）时，`ctf@1` 会自动运行零人工介入的知识闭环（未安装时自动跳过，不影响纯 CTF 运行）：
 
 1. **赛中按需检索**：Coordinator 或 Depth-1 Worker 遇到陌生组件/协议或首轮卡点时，通过 `spawn_team` 派发只读成员（`modeRef: "wiki-query@1"`，不占 Docker 槽位）检索历史手法与工具坑点。
-2. **自动脱敏导出与双阶段审核入库**：题目 `solved`（或沉淀高价值排障结论的 `blocked`）后，Coordinator 自动调用 `ctf_export_writeup` 将已验证事实、已证伪假设与方法论摘要脱敏写入 `<wiki_raw_dir>/<event>/<challenge>.md`；随后派发 Extractor（`modeRef: "wiki-build@1"`，首次自动传入本包 `assets/ctf-wiki-schema.md` 调用 `wiki_init`）提炼到 `staging/`，再派独立 Verifier（`modeRef: "wiki-verify@1"`）溯源核验后正式发布。
+2. **自动脱敏导出与双阶段审核入库**：题目 `solved`（或沉淀高价值排障结论的 `blocked`）后，Coordinator 自动调用 `ctf_export_writeup` 将已验证事实、已证伪假设与方法论摘要脱敏写入 `<wiki_raw_dir>/<event>/<challenge>.md`；导出只确认本地写入（`wikiStatus: local_only`）。将 `wikiImport` 原样传给 Build Worker 调用 `wiki_import_raw`，成功后使用返回的 `source_ref` 溯源。如自定义 `wiki_raw_dir`，请同步设置 Build 插件的 `workspaceImportDir`。随后派发 Extractor（`modeRef: "wiki-build@1"`，首次自动传入本包 `assets/ctf-wiki-schema.md` 调用 `wiki_init`）提炼到 `staging/`，再派独立 Verifier（`modeRef: "wiki-verify@1"`）溯源核验后正式发布。
 3. **自动整理进化（Dream）**：每累积发布 3–5 题或赛后收尾时，Coordinator 自动派发 Dreamer（`modeRef: "wiki-dream@1"`）检查 `wiki_dream_status` 并按阈值自动执行纠偏、修链、合并重复页、归档与提交。
 
 ### 推荐的 `knowledge-wiki` `redactPatterns` 双重防线配置
