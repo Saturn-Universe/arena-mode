@@ -117,6 +117,7 @@ async function host(root, config = {}, options = {}) {
   await plugin.setup(
     {
       pluginId: 'ctf',
+      defineArtifactExchange: options.defineArtifactExchange,
       pluginVersion: plugin.version,
       workspaceRoot: root,
       logger,
@@ -2191,6 +2192,24 @@ it('ctf_export_writeup renders sanitized Markdown corpus from challenge ledger a
     await a.call('export_writeup', { challenge: 'task_01', event: 'CustomEvent', overwrite: true }),
   );
   assert.equal(customEvent.path, '.saturn-wiki/raw/ctf/CustomEvent/task_01.md');
+});
+
+it('publishes only the sanitized local Markdown to an opted-in Wiki exchange', async () => {
+  const root = await workspace();
+  await mkdir(path.join(root, 'task_01'));
+  let document;
+  const a = await host(root, { share_wiki_artifacts: true }, {
+    defineArtifactExchange: () => ({ publish: async (data) => {
+      document = data;
+      return { id: 'fixture' };
+    } }),
+  });
+  await a.call('scan_workspace');
+  const exported = payload(await a.call('export_writeup', { challenge: 'task_01', event: 'Example' }));
+  assert.deepEqual(exported.wikiArtifact, { id: 'fixture' });
+  assert.equal(document.contract, 'saturn.markdown@1');
+  assert.equal(document.consumer, 'knowledge-wiki');
+  assert.deepEqual(document.bytes, await readFile(path.join(root, exported.path)));
 });
 
 it('ctf_export_writeup supports custom wiki_raw_dir, enforces role scope, and rejects path traversal and symlinks', async () => {

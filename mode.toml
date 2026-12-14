@@ -203,6 +203,8 @@ max_remote_instances = 1
 instance_cooldown_ms = 30000
 auto_stop_on_solve = true
 wiki_raw_dir = ".saturn-wiki/raw/ctf"
+# Optional local handoff to Knowledge Wiki across workspaces (Saturn v0.1.5-dev.5+).
+share_wiki_artifacts = false
 gdb_auto_patch_libc = true
 gdb_timeout_ms = 15000
 gdb_max_sessions_per_worker = 3
