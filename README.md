@@ -114,6 +114,10 @@ gdb_timeout_ms = 15000
 gdb_max_sessions_per_worker = 3
 ```
 
+### 跨工作区导入 Knowledge Wiki
+
+在 Saturn v0.1.5-dev.5 及以上版本，可在 `[modes."ctf@1".plugins.ctf.config]` 下设置 `share_wiki_artifacts = true`。默认关闭。开启后，导出工具会向同一 Saturn 用户目录下的 Knowledge Wiki 提供一份临时脱敏 Markdown，返回 `wikiArtifact`。在目标工作区把这个 ID 交给 `wiki-build` 的 `wiki_import_artifact` 即可。有效期为七个完整日后到下一个 UTC 零点。原有的本地 `wikiImport` 仍然有效。
+
 ## 搭配 `knowledge-wiki` 全自动自我强化
 
 当环境中同时安装了 `knowledge-wiki`（`wiki-query@1`、`wiki-build@1`、`wiki-verify@1`、`wiki-dream@1`）时，`ctf@1` 会自动运行零人工介入的知识闭环（未安装时自动跳过，不影响纯 CTF 运行）：

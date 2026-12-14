@@ -314,6 +314,7 @@ export default {
     if (boardToken) api.registerSecret?.(boardToken);
     const redact = api.redactValue ?? ((value) => value);
     const settings = boardSettings;
+    const exchange = config.share_wiki_artifacts === true ? api.defineArtifactExchange?.({}) : undefined;
     const sessions = new Map();
     const pendingSessions = new Map();
     const leasePools = new Map();
@@ -2438,9 +2439,24 @@ export default {
         const hasSchemaTemplate = await access(bundledSchemaTemplatePath)
           .then(() => true)
           .catch(() => false);
+        let wikiArtifact;
+        if (exchange) {
+          try {
+            const { id } = await exchange.publish({
+              contract: 'saturn.markdown@1',
+              consumer: 'knowledge-wiki',
+              mediaType: 'text/markdown',
+              bytes: Buffer.from(rendered.markdown),
+            });
+            wikiArtifact = { id };
+          } catch {
+            // The local write already succeeded. Keep the original receipt usable.
+          }
+        }
         return {
           path: relativePath,
-          wikiStatus: 'local_only',
+          wikiStatus: wikiArtifact ? 'handoff_ready' : 'local_only',
+          ...(wikiArtifact ? { wikiArtifact } : {}),
           wikiImport: { path: relativePath, sha256 },
           event: eventSegment,
           challengeId: challenge.id,
