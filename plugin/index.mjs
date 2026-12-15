@@ -789,6 +789,53 @@ export default {
       return [...dirs];
     }
 
+    // Retrospective inventory must never instantiate another board: opening one
+    // can create files and change the active session. Only inspect Host-owned data.
+    async function archiveBoard(id) {
+      if (!api.resolveSessionPaths || typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+        throw fail('INVALID_PATH', 'Use an exact session ID from the archive inventory.');
+      }
+      const root = path.dirname(api.resolveSessionPaths('probe').sessionDir);
+      const dir = await checkedDirectory(path.dirname(root), [path.basename(root), id, 'plugins', 'ctf']);
+      if (dir !== path.resolve(api.resolveSessionPaths(id).pluginDataDir))
+        throw fail('INVALID_PATH', 'Unexpected archive directory.');
+      const file = path.join(dir, 'board.json');
+      const stat = await checkFile(file);
+      if (!stat || stat.size > 8 * 1024 * 1024) throw fail('ARCHIVE_UNAVAILABLE', 'Missing or oversized session board.');
+      const board = JSON.parse(await readFile(file, 'utf8'));
+      if (!Array.isArray(board.challenges)) throw fail('ARCHIVE_UNAVAILABLE', 'Invalid session board.');
+      return { board, dir };
+    }
+
+    async function archiveInventory(current, offset = 0) {
+      if (!api.resolveSessionPaths) return { sessions: [], unavailable: true };
+      const root = path.dirname(api.resolveSessionPaths('probe').sessionDir);
+      const entries = await checkedDirectory(path.dirname(root), [path.basename(root)])
+        .then(dir => readdir(dir, { withFileTypes: true })).catch(() => undefined);
+      if (!entries) return { sessions: [], unavailable: true };
+      const ids = entries.filter(e => e.isDirectory() && e.name !== current).map(e => e.name).sort();
+      const sessions = [];
+      let skipped = 0;
+      for (const id of ids.slice(offset, offset + 12)) {
+        try {
+          const { board } = await archiveBoard(id);
+          const rows = board.challenges;
+          sessions.push({
+            sessionId: id, total: rows.length,
+            solved: rows.filter(c => c.status === 'solved').length,
+            blocked: rows.filter(c => c.status === 'blocked').length,
+            summaries: rows.filter(c => c.summary?.trim()).length,
+            attachmentReferences: rows.reduce((n, c) => n + (Array.isArray(c.artifacts) ? c.artifacts.length : 0), 0),
+          });
+        } catch { skipped++; }
+      }
+      return {
+        sessions, skipped,
+        ...(offset + 12 < ids.length ? { nextOffset: offset + 12 } : {}),
+        note: 'References do not guarantee retained files. Use the intended session for documentation. Scanning folders does not restore previous records.',
+      };
+    }
+
     async function discoverDiskSessionIds() {
       const found = new Set(sessions.keys());
       for (const sessionsDir of resolveHostSessionDirs()) {
@@ -1386,8 +1433,9 @@ export default {
     );
     register(
       'ctf_board_status',
-      'Read challenge progress and available scheduling capacity.',
+      'Read current progress. For retrospective documentation, main can request archiveOffset: 0 for a page of prior session counts without loading task bodies.',
       schema({
+        archiveOffset: { type: 'integer', minimum: 0 },
         challengeId,
         category: string,
         status: {
@@ -1400,6 +1448,11 @@ export default {
       'read',
       async (input, context, session) => {
         const assignment = await api.resolveWorkspaceAssignment?.(context);
+        if (input.archiveOffset !== undefined) {
+          if (assignment?.role !== 'main') throw fail('CHALLENGE_SCOPE_REQUIRED', 'Only main can list session counts.');
+          if (!Number.isSafeInteger(input.archiveOffset) || input.archiveOffset < 0) throw fail('INVALID_INPUT', 'Expected a non-negative offset.');
+          return { sessionId: session.sessionId, archive: await archiveInventory(session.sessionId, input.archiveOffset) };
+        }
         const accessibleChallenges = await accessible(session, input.challengeId, context, assignment);
         const url = await ensureBoardStarted();
         const snapshot = await session.board.snapshot();
@@ -1575,6 +1628,9 @@ export default {
         return {
           ...snapshot,
           ...(url ? { url } : {}),
+          sessionId: session.sessionId,
+          ...(assignment?.role === 'main' && byStatus.queued === snapshot.challenges.length
+            ? { archiveHint: 'This board has no completed work. For previous records call ctf_board_status with archiveOffset: 0. Do not rescan to restore history.' } : {}),
           summary: {
             total: snapshot.challenges.length,
             byStatus,
@@ -2389,9 +2445,10 @@ export default {
 
     register(
       'ctf_export_writeup',
-      'Export sanitized Markdown locally. Pass wikiImport unchanged to wiki-build wiki_import_raw before citing the returned Wiki source.',
+      'Export a nonempty sanitized report. For historical reports check ctf_board_status with archiveOffset: 0 first. Pass wikiArtifact to wiki_import_artifact if available, otherwise use the local wikiImport receipt.',
       schema(
         {
+          sourceSessionId: { ...string, maxLength: 128, description: 'Explicit source session for a retrospective report. Omit for current records.' },
           challenge: { ...string, maxLength: 512 },
           event: { ...string, maxLength: 180 },
           summary: { type: 'string', minLength: 1, maxLength: 16384 },
@@ -2406,29 +2463,57 @@ export default {
           throw fail('CHALLENGE_SCOPE_REQUIRED', 'Only the Coordinator may export challenge writeups.');
         }
         const lookup = normalizeChallengeLookup(input.challenge);
-        const snapshot = await session.board.snapshot();
+        const sourceSessionId = input.sourceSessionId ?? session.sessionId;
+        const historical = sourceSessionId !== session.sessionId;
+        if (historical && assignment?.role !== 'main')
+          throw fail('CHALLENGE_SCOPE_REQUIRED', 'Only main can request historical reports.');
+        const archive = historical ? await archiveBoard(sourceSessionId).catch(() => {
+          throw fail('ARCHIVE_UNAVAILABLE', 'Choose an accessible session from ctf_board_status with archiveOffset: 0.');
+        }) : undefined;
+        const snapshot = archive?.board ?? await session.board.snapshot();
         const challenge = snapshot.challenges.find(
           (item) => item.id === lookup || item.workSubpath === lookup,
         );
         if (!challenge) {
-          throw fail('CHALLENGE_NOT_FOUND', 'Unknown challenge.');
+          throw fail('CHALLENGE_NOT_FOUND', 'No record on the selected board. Check ctf_board_status with archiveOffset: 0 before exporting historical reports.');
         }
-        const ledgerState = await readLedger(session.sessionId, challenge.id);
+        if (archive && !['solved', 'blocked'].includes(challenge.status))
+          throw fail('ARCHIVE_UNAVAILABLE', 'Only completed or blocked historical records can be archived.');
+        let ledgerState;
+        if (archive) {
+          try {
+            const dir = await checkedDirectory(archive.dir, ['ledgers']);
+            const id = safeSegment(challenge.id);
+            const filename = path.join(dir, id + '.jsonl');
+            const file = await checkFile(filename);
+            if (!file || file.size > 8 * 1024 * 1024) throw new Error('Missing or oversized ledger');
+            const state = schemaLedger.parseSnapshot(await readFile(filename, 'utf8'), id);
+            ledgerState = redact({ facts: [...state.facts.values()], hypotheses: [...state.hypotheses.values()] });
+          } catch {
+            throw fail('ARCHIVE_UNAVAILABLE', 'Source ledger unavailable or invalid. No report written.');
+          }
+        } else {
+          ledgerState = await readLedger(session.sessionId, challenge.id);
+        }
         const nowIso = new Date().toISOString();
         const eventSegment = resolveEventSegment(input.event, snapshot.metadata?.title, nowIso.slice(0, 10));
+        const summary = input.summary?.trim() || challenge.summary?.trim();
+        if (!ledgerState.facts.length && !ledgerState.hypotheses.length && !summary)
+          throw fail('EMPTY_WRITEUP', 'No recorded content. Stop bulk export and check the source session with ctf_board_status({archiveOffset: 0}).');
         const { absolutePath, relativePath } = await resolveContainedOutputPath(
           api.workspaceRoot,
           settings.wikiRawDir,
           eventSegment,
           challenge.id,
         );
-        if (input.overwrite === false && (await checkFile(absolutePath))) {
-          throw fail('FILE_EXISTS', 'Writeup already exists and overwrite is false.');
+        const allowOverwrite = input.overwrite ?? !historical;
+        if (!allowOverwrite && (await checkFile(absolutePath))) {
+          throw fail('FILE_EXISTS', 'Writeup already exists. Choose a different event or explicitly allow overwrite.');
         }
         const rendered = renderWriteupMarkdown({
           challenge,
           event: eventSegment,
-          summary: input.summary,
+          summary,
           facts: ledgerState.facts ?? [],
           hypotheses: ledgerState.hypotheses ?? [],
           exportedAt: nowIso,
@@ -2455,6 +2540,7 @@ export default {
         }
         return {
           path: relativePath,
+          sourceSessionId,
           wikiStatus: wikiArtifact ? 'handoff_ready' : 'local_only',
           ...(wikiArtifact ? { wikiArtifact } : {}),
           wikiImport: { path: relativePath, sha256 },
@@ -2682,6 +2768,7 @@ export default {
                   if (!matched) {
                     return {
                       decision: 'deny',
+                      code: 'INVALID_ARGUMENTS',
                       reason: `Worker "${memberLabel}" workSubpath="${subpath}" does not match any registered challenge (available (${registeredSubpaths.length}): ${formatRegisteredSubpaths(registeredSubpaths)}). Register it first or pass a registered workSubpath.`,
                     };
                   }

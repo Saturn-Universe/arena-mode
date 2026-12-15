@@ -429,7 +429,7 @@ export function createLedgerController({
     return path.join(ledgerDir, filenameFor(keyFor(runId)));
   }
 
-  function parseRawIntoState(raw, runId, state) {
+  function parseRawIntoState(raw, runId, state, strict = false) {
     if (raw.length > 0 && !raw.endsWith('\n')) {
       state.needsLeadingNewline = true;
     }
@@ -443,6 +443,7 @@ export function createLedgerController({
       try {
         parsed = JSON.parse(line);
       } catch {
+        if (strict) throw new Error('Invalid archive record');
         logger.error(
           { code: 'SECURITY_LEDGER_CORRUPT_LINE', runId, lineNumber: index + 1 },
           'Skipped corrupted JSONL line in security ledger',
@@ -450,6 +451,7 @@ export function createLedgerController({
         continue;
       }
       if (!isValidRecord(parsed)) {
+        if (strict) throw new Error('Invalid archive record');
         logger.error(
           { code: 'SECURITY_LEDGER_CORRUPT_LINE', runId, lineNumber: index + 1 },
           'Skipped malformed record in security ledger',
@@ -1155,6 +1157,12 @@ export function createLedgerController({
   return {
     register,
     loadState,
+    // Parse exactly the supplied snapshot, without fallback, inheritance or caching.
+    parseSnapshot(raw, id) {
+      const state = createEmptyState();
+      parseRawIntoState(raw, id, state, true);
+      return state;
+    },
     recordSkillUnlocked,
     ledgerPathFor,
     dispose,
