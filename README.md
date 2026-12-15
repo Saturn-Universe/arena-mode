@@ -116,6 +116,10 @@ gdb_max_sessions_per_worker = 3
 
 ### 跨工作区导入 Knowledge Wiki
 
+**先确认来源会话。** 新会话重新扫描目录只会登记当前文件。要整理以前的记录，可以让主代理用 `ctf_board_status` 的 `archiveOffset: 0` 查看同一工作区的历史会话统计，按返回的 `nextOffset` 翻页。选定会话后，让它把该 ID 作为 `sourceSessionId` 传给 `ctf_export_writeup`。历史导出默认不覆盖同名文件，缺少有效账本或正文时会停止。
+
+导出的 Markdown 来自摘要和账本。附件路径只表示曾经登记过，原文件不会随报告一起备份。需要长期保留的文件请在沙箱到期前单独保存。
+
 在 Saturn v0.1.5-dev.5 及以上版本，可在 `[modes."ctf@1".plugins.ctf.config]` 下设置 `share_wiki_artifacts = true`。默认关闭。开启后，导出工具会向同一 Saturn 用户目录下的 Knowledge Wiki 提供一份临时脱敏 Markdown，返回 `wikiArtifact`。在目标工作区把这个 ID 交给 `wiki-build` 的 `wiki_import_artifact` 即可。有效期为七个完整日后到下一个 UTC 零点。原有的本地 `wikiImport` 仍然有效。
 
 ## 搭配 `knowledge-wiki` 全自动自我强化

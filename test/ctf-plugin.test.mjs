@@ -2194,6 +2194,77 @@ it('ctf_export_writeup renders sanitized Markdown corpus from challenge ledger a
   assert.equal(customEvent.path, '.saturn-wiki/raw/ctf/CustomEvent/task_01.md');
 });
 
+it('pages historical counts from a separate Host data directory without creating a live board', async () => {
+  const root = await workspace();
+  const data = await workspace();
+  const resolveSessionPaths = id => resolvePluginSessionPaths(data, id, 'ctf');
+  for (let i = 0; i < 13; i++) {
+    const dir = resolveSessionPaths('archive-' + i).pluginDataDir;
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'board.json'), JSON.stringify({
+      challenges: [{ status: 'solved', summary: 'Notes', artifacts: ['missing.md'] }],
+    }));
+  }
+  const a = await host(root, {}, { resolveSessionPaths });
+  const page = async archiveOffset => payload(await a.call('board_status', { archiveOffset }, 'main', 'new')).archive;
+  const first = await page(0);
+  assert.equal(first.sessions.length, 12);
+  assert.equal(first.sessions[0].attachmentReferences, 1);
+  assert.equal(first.nextOffset, 12);
+  const second = await page(first.nextOffset);
+  assert.equal(second.sessions.length, 1);
+  assert.equal(second.nextOffset, undefined);
+  await assert.rejects(access(resolveSessionPaths('new').pluginDataDir), { code: 'ENOENT' });
+});
+
+it('archive inventory survives restart and retrospective reports leave both boards isolated', async () => {
+  const root = await workspace();
+  await mkdir(path.join(root, 'task_01'));
+  const previous = await host(root);
+  const id = 'history-a';
+  payload(await previous.call('scan_workspace', {}, 'main', id));
+  payload(await previous.call('record_fact', {
+    challengeId: 'task_01', category: 'primitive', confidence: 'verified',
+    summary: 'Recorded table dimensions', evidence: 'Counted the rows.',
+  }, 'main', id));
+  payload(await previous.call('board_update', {
+    challengeId: 'task_01', status: 'solved', summary: 'Reviewed notes.',
+  }, 'main', id));
+  await previous.stop();
+  const dir = resolvePluginSessionPaths(root, id, 'ctf').pluginDataDir;
+  const board = path.join(dir, 'board.json');
+  const ledger = path.join(dir, 'ledgers', 'task_01.jsonl');
+  const before = await Promise.all([readFile(board), readFile(ledger)]);
+  const current = await host(root);
+  const call = (name, input, agent = 'main') => current.call(name, input, agent, 'fresh');
+  payload(await call('scan_workspace', {}));
+  const args = { challenge: 'task_01', sourceSessionId: id, event: 'Review' };
+  const fresh = payload(await call('board_status', {}));
+  assert.match(fresh.archiveHint, /archiveOffset/);
+  assert.equal(fresh.summary.byStatus.queued, 1);
+  assert.equal(fresh.archive, undefined);
+  const inventory = payload(await call('board_status', { archiveOffset: 0 }));
+  assert.equal(inventory.archive.sessions[0].sessionId, id);
+  assert.equal(inventory.archive.sessions[0].solved, 1);
+  assert.doesNotMatch(JSON.stringify(inventory), /Recorded table|Reviewed notes/);
+  assert.equal((await call('board_status', { archiveOffset: 0 }, 'worker')).error.code, 'CHALLENGE_SCOPE_REQUIRED');
+  assert.equal((await call('export_writeup', args, 'worker')).error.code, 'CHALLENGE_SCOPE_REQUIRED');
+  for (const sourceSessionId of ['../outside', 'missing']) {
+    assert.equal((await call('export_writeup', { ...args, sourceSessionId })).error.code, 'ARCHIVE_UNAVAILABLE');
+  }
+  const result = payload(await call('export_writeup', args));
+  assert.equal(result.sourceSessionId, id);
+  assert.match(await readFile(path.join(root, result.path), 'utf8'), /Recorded table dimensions/);
+  assert.equal((await call('export_writeup', args)).error.code, 'FILE_EXISTS');
+  assert.equal((await call('export_writeup', { challenge: 'task_01' })).error.code, 'EMPTY_WRITEUP');
+  assert.deepEqual(await Promise.all([readFile(board), readFile(ledger)]), before);
+  await writeFile(ledger, 'incomplete');
+  assert.equal((await call('export_writeup', args)).error.code, 'ARCHIVE_UNAVAILABLE');
+  await rm(ledger);
+  assert.equal((await call('export_writeup', args)).error.code, 'ARCHIVE_UNAVAILABLE');
+  await assert.rejects(access(ledger), { code: 'ENOENT' });
+});
+
 it('publishes only the sanitized local Markdown to an opted-in Wiki exchange', async () => {
   const root = await workspace();
   await mkdir(path.join(root, 'task_01'));
@@ -2205,7 +2276,11 @@ it('publishes only the sanitized local Markdown to an opted-in Wiki exchange', a
     } }),
   });
   await a.call('scan_workspace');
-  const exported = payload(await a.call('export_writeup', { challenge: 'task_01', event: 'Example' }));
+  const args = { challenge: 'task_01', event: 'Example' };
+  assert.equal((await a.call('export_writeup', args)).error.code, 'EMPTY_WRITEUP');
+  assert.equal(document, undefined);
+  await assert.rejects(access(path.join(root, '.saturn-wiki')), { code: 'ENOENT' });
+  const exported = payload(await a.call('export_writeup', { ...args, summary: 'Reviewed notes.' }));
   assert.deepEqual(exported.wikiArtifact, { id: 'fixture' });
   assert.equal(document.contract, 'saturn.markdown@1');
   assert.equal(document.consumer, 'knowledge-wiki');
@@ -2218,7 +2293,7 @@ it('ctf_export_writeup supports custom wiki_raw_dir, enforces role scope, and re
   const a = await host(root, { wiki_raw_dir: 'docs/wiki/raw/ctf' });
   await a.call('scan_workspace');
 
-  const exported = payload(await a.call('export_writeup', { challenge: 'task_01', event: 'Finals' }));
+  const exported = payload(await a.call('export_writeup', { challenge: 'task_01', event: 'Finals', summary: 'Reviewed notes.' }));
   assert.equal(exported.path, 'docs/wiki/raw/ctf/Finals/task_01.md');
   assert.equal(exported.wikiStatus, 'local_only');
   assert.equal(exported.wikiRawRef, undefined);
@@ -2264,7 +2339,7 @@ it('ctf_export_writeup supports custom wiki_raw_dir, enforces role scope, and re
     // Windows without Developer Mode / admin privilege may disallow directory symlinks.
   }
   if (symlinkCreated) {
-    matchSubset(await a.call('export_writeup', { challenge: 'task_01', event: 'SymlinkEvent' }), {
+    matchSubset(await a.call('export_writeup', { challenge: 'task_01', event: 'SymlinkEvent', summary: 'Reviewed notes.' }), {
       status: 'error',
       error: { code: 'INVALID_PATH' },
     });
@@ -3119,6 +3194,7 @@ it('guards main spawn_team against missing/unregistered/duplicate workSubpath an
     { decision: 'allow' },
   );
   assert.equal(unregistered.decision, 'deny');
+  assert.equal(unregistered.code, 'INVALID_ARGUMENTS');
   assert.match(unregistered.reason, /does not match any registered challenge/);
 
   // 3. Duplicate concurrent Depth-1 workers for the same challenge in one spawn_team call are denied
