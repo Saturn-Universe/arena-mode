@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# jadx-decomp: one-shot APK/DEX/JAR/AAR decompilation + app summary.
+#
+#   jadx-decomp <app.apk|classes.dex|x.jar> [--deobf]
+#
+# Output: Java sources + decoded resources under $JADX_CACHE/<sha>/ (default /workspace/.saturn-re/jadx),
+# then prints: package, launcher/exported components, app-specific packages, native libs, and
+# java files that reference native code / crypto / interesting strings. Re-running is instant (cached).
+set -euo pipefail
+[[ $# -ge 1 && "$1" != "-h" && "$1" != "--help" ]] || { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+
+IN="$(readlink -f "$1")"; shift
+DEOBF=()
+[[ "${1:-}" == "--deobf" ]] && DEOBF=(--deobf)
+[[ -f "$IN" ]] || { echo "jadx-decomp: no such file: $IN" >&2; exit 2; }
+
+CACHE="${JADX_CACHE:-/workspace/.saturn-re/jadx}"
+OUT="$CACHE/$(sha256sum "$IN" | cut -c1-16)${DEOBF:+-deobf}"
+if [[ ! -f "$OUT/.done" ]]; then
+  mkdir -p "$OUT"
+  echo "[jadx-decomp] decompiling $(basename "$IN") -> $OUT ..." >&2
+  jadx -d "$OUT" --show-bad-code -j "${JADX_THREADS:-2}" --log-level error "${DEOBF[@]}" "$IN" >"$OUT/jadx.log" 2>&1 || true
+  [[ -d "$OUT/sources" ]] || { echo "jadx-decomp: jadx produced no sources, see $OUT/jadx.log" >&2; tail -20 "$OUT/jadx.log" >&2; exit 3; }
+  touch "$OUT/.done"
+fi
+
+SRC="$OUT/sources"; RES="$OUT/resources"; MAN="$RES/AndroidManifest.xml"
+echo "== output:   $OUT"
+echo "== java files: $(find "$SRC" -name '*.java' | wc -l)"
+if [[ -f "$MAN" ]]; then
+  echo "== package:  $(grep -o 'package="[^"]*"' "$MAN" | head -1)"
+  echo "== components (activity/service/receiver/provider, exported or with intent-filter):"
+  python3 - "$MAN" <<'PY'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+for m in re.finditer(r'<(activity|activity-alias|service|receiver|provider)\b([^>]*)>(.*?)</\1>|<(activity|activity-alias|service|receiver|provider)\b([^>]*)/>', xml, re.S):
+    kind = m.group(1) or m.group(4); attrs = m.group(2) or m.group(5) or ''; body = m.group(3) or ''
+    name = re.search(r'android:name="([^"]+)"', attrs)
+    exported = re.search(r'android:exported="true"', attrs)
+    launcher = 'android.intent.category.LAUNCHER' in body
+    if exported or launcher or '<intent-filter' in body:
+        print(f"   {kind:9s} {name.group(1) if name else '?'}{'  [LAUNCHER]' if launcher else ''}{'  [exported]' if exported else ''}")
+PY
+fi
+echo "== packages by java file count (framework/library packages hidden; 1-2 letter names = obfuscated):"
+find "$SRC" -name '*.java' -printf '%h\n' | sed "s|^$SRC/\{0,1\}||" | awk -F/ '{n=(NF<3?NF:3); s=$1; for(i=2;i<=n;i++) s=s"/"$i; print s}' \
+  | sort | uniq -c | sort -rn \
+  | grep -v -E ' (android|androidx|kotlin|kotlinx|com/google|org/intellij|org/jetbrains|com/squareup|okhttp3|okio|io/reactivex|org/json)(/|$)' | head -12
+if [[ -d "$RES/lib" ]]; then
+  echo "== native libs (analyse with ghidra-decomp / r2; JNI entry points are Java_<pkg>_<Class>_<method> or JNI_OnLoad):"
+  find "$RES/lib" -name '*.so' -printf '   %P (%s bytes)\n'
+fi
+echo "== java files using native / crypto / reflection / dynamic loading:"
+grep -rlE 'System\.loadLibrary|native [a-zA-Z<]|Cipher\.getInstance|SecretKeySpec|MessageDigest|DexClassLoader|InMemoryDexClassLoader|Class\.forName' "$SRC" 2>/dev/null \
+  | grep -v -E "/(android|androidx|kotlin|kotlinx|com/google)/" | sed "s|^$SRC/|   |" | head -25
+echo "== assets: $(find "$RES/assets" -type f 2>/dev/null | wc -l) files$( [[ -d "$RES/assets" ]] && echo " under $RES/assets")"

@@ -106,7 +106,14 @@ export function createBoardService(boardOrProvider, port, readLedgerLegacy, logg
     const resolved = await provider.getBoard(requestedSessionId);
     if (!resolved?.board) return undefined;
     const snap = await resolved.board.snapshot();
-    return { sessionId: resolved.sessionId, snapshot: { ...snap, sessionId: resolved.sessionId } };
+    const engagement =
+      typeof provider.readEngagement === 'function'
+        ? await provider.readEngagement(resolved.sessionId).catch(() => undefined)
+        : undefined;
+    return {
+      sessionId: resolved.sessionId,
+      snapshot: { ...snap, sessionId: resolved.sessionId, ...(engagement ? { engagement } : {}) },
+    };
   }
 
   async function publish(targetSessionId) {
@@ -183,6 +190,16 @@ export function createBoardService(boardOrProvider, port, readLedgerLegacy, logg
         return json(res, 404, { error: 'CHALLENGE_NOT_FOUND' });
       return json(res, 200, { ...value, ledger: await provider.readLedger(sessionId, id) });
     }
+    if (requestUrl.pathname === '/api/engagement') {
+      const requestedSessionId = requestedSessionFrom(requestUrl);
+      const resolved = await provider.getBoard(requestedSessionId);
+      if (!resolved?.board) return json(res, 404, { error: 'SESSION_NOT_FOUND' });
+      const engagement =
+        typeof provider.readEngagement === 'function'
+          ? await provider.readEngagement(resolved.sessionId)
+          : undefined;
+      return json(res, 200, engagement ?? { engagement: 'default', scope: [] });
+    }
     if (requestUrl.pathname === '/api/events') {
       if (clients.size >= 32) return json(res, 503, { error: 'TOO_MANY_CLIENTS' });
       const requestedSessionId = requestedSessionFrom(requestUrl);
@@ -213,7 +230,7 @@ export function createBoardService(boardOrProvider, port, readLedgerLegacy, logg
     return createServer((req, res) => {
       void request(req, res).catch(() => {
         if (res.headersSent) res.destroy();
-        else json(res, 500, { error: 'CTF_BOARD_READ_FAILED' });
+        else json(res, 500, { error: 'RW_BOARD_READ_FAILED' });
       });
     });
   }

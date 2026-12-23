@@ -48,5 +48,5 @@ When `views: ["heap"]` needs deeper detail, use `gdb_eval({ session_id, command:
 
 ## 4. Cleanup & Fact Recording
 
-- Record verified chunk sizes, glibc version (from `patch_info`), `heap_base` offsets, and observed bin behavior via `ctf_record_fact`.
+- Record verified chunk sizes, glibc version (from `patch_info`), `heap_base` offsets, and observed bin behavior via `arena_record_fact`.
 - Always call `gdb_close({ session_id })` when done.

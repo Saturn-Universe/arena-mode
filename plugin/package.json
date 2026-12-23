@@ -1,11 +1,11 @@
 {
-  "name": "saturn-plugin-ctf",
-  "version": "0.4.0",
+  "name": "saturn-plugin-arena",
+  "version": "0.1.0",
   "license": "AGPL-3.0-only",
   "type": "module",
   "main": "./index.mjs",
   "bin": {
-    "ctf-gdb-mcp": "./src/gdb/mcp.mjs"
+    "arena-gdb-mcp": "./src/gdb/mcp.mjs"
   },
   "engines": {
     "node": ">=26.0.0"

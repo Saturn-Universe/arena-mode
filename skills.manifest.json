@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "bundles": "arena-mode",
+  "note": "Core public skills only. Users may install private/local skills via scripts/install-skills.mjs --from <local-dir> without committing them to the repository.",
+  "bundled_skills": [
+    "gdb-mcp-debugging",
+    "platform-adapt"
+  ],
+  "skills": []
+}

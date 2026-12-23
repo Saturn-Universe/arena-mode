@@ -1,0 +1,5 @@
+ida*/
+vendor/*
+!vendor/.gitkeep
+!vendor/ghidra_*_PUBLIC_*.zip
+**/__pycache__

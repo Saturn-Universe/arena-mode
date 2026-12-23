@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""unidbg-new: generate a ready-to-run unidbg harness for an Android JNI .so.
+
+usage: unidbg-new <lib.so> [--apk app.apk] [-o Run.java]
+
+- Detects arm32/arm64, lists Java_* exports and JNI_OnLoad (RegisterNatives).
+- With --apk: decompiles with jadx-decomp (cached) and turns every `native` method declaration of
+  the app into a real unidbg call with the correct JNI signature (works for RegisterNatives too).
+Then:   unidbg-run Run.java [input]      (input defaults to "test"; edit the file to adapt arguments)
+"""
+import os
+import re
+import struct
+import subprocess
+import sys
+
+PRIM = {'boolean': 'Z', 'byte': 'B', 'char': 'C', 'short': 'S', 'int': 'I', 'long': 'J',
+        'float': 'F', 'double': 'D', 'void': 'V'}
+JAVA_LANG = {'String', 'Object', 'Integer', 'Long', 'Boolean', 'Byte', 'Character', 'Class', 'CharSequence'}
+
+
+def die(msg):
+    print('unidbg-new: ' + msg, file=sys.stderr)
+    sys.exit(2)
+
+
+def elf_arch(path):
+    with open(path, 'rb') as f:
+        h = f.read(20)
+    if h[:4] != b'\x7fELF':
+        die(f'{path} is not an ELF shared object')
+    mach = struct.unpack_from('<H' if h[5] == 1 else '>H', h, 18)[0]
+    if mach == 183:
+        return 64
+    if mach == 40:
+        return 32
+    die(f'unsupported e_machine={mach}: unidbg only emulates ARM/AArch64 (pick lib/arm64-v8a or lib/armeabi-v7a)')
+
+
+def jni_unmangle(s):
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == '_' and i + 1 < len(s) and s[i + 1] in '0123':
+            k = s[i + 1]
+            if k == '0':
+                out.append(chr(int(s[i + 2:i + 6], 16)))
+                i += 6
+                continue
+            out.append({'1': '_', '2': ';', '3': '['}[k])
+            i += 2
+            continue
+        out.append('/' if c == '_' else c)
+        i += 1
+    return ''.join(out)
+
+
+def jni_exports(so):
+    out = subprocess.run(['readelf', '-W', '--dyn-syms', so], capture_output=True, text=True).stdout
+    names = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 8 and parts[3] == 'FUNC' and parts[6] != 'UND':
+            names.add(parts[7].split('@')[0])
+    exports = []
+    for n in sorted(names):
+        if n.startswith('Java_'):
+            body = n[5:].split('__')[0]
+            full = jni_unmangle(body)
+            cls, _, meth = full.rpartition('/')
+            exports.append((n, cls, meth))
+    return exports, 'JNI_OnLoad' in names
+
+
+def type_sig(t, imports, pkg):
+    t = t.strip()
+    dims = t.count('[]')
+    base = t.replace('[]', '').replace('...', '').strip()
+    if base in PRIM:
+        s = PRIM[base]
+    else:
+        base = base.split('<')[0]
+        if '.' in base:
+            fq = base
+        elif base in imports:
+            fq = imports[base]
+        elif base in JAVA_LANG:
+            fq = 'java.lang.' + base
+        else:
+            fq = (pkg + '.' if pkg else '') + base
+        s = 'L' + fq.replace('.', '/') + ';'
+    return '[' * dims + s
+
+
+def java_natives(src_root):
+    found = []
+    decl = re.compile(r'^\s*((?:public|private|protected|static|final|synchronized|\s)*)\bnative\s+'
+                      r'((?:public|private|protected|static|final|\s)*)([\w.<>\[\]]+)\s+(\w+)\s*\(([^)]*)\)\s*;', re.M)
+    for root, dirs, files in os.walk(src_root):
+        rel = os.path.relpath(root, src_root)
+        if rel.split(os.sep)[0] in ('android', 'androidx', 'kotlin', 'kotlinx') or rel.startswith(os.path.join('com', 'google')):
+            dirs[:] = []
+            continue
+        for fn in files:
+            if not fn.endswith('.java'):
+                continue
+            text = open(os.path.join(root, fn), encoding='utf-8', errors='replace').read()
+            if ' native ' not in text:
+                continue
+            pkg_m = re.search(r'^package\s+([\w.]+);', text, re.M)
+            pkg = pkg_m.group(1) if pkg_m else ''
+            imports = {m.group(1).split('.')[-1]: m.group(1) for m in re.finditer(r'^import\s+([\w.]+);', text, re.M)}
+            cls = (pkg.replace('.', '/') + '/' if pkg else '') + fn[:-5]
+            for m in decl.finditer(text):
+                mods = m.group(1) + ' ' + m.group(2)
+                ret, name, params = m.group(3), m.group(4), m.group(5).strip()
+                ptypes = []
+                if params:
+                    for p in params.split(','):
+                        p = re.sub(r'@\w+(\([^)]*\))?\s*', '', p).replace('final ', '').strip()
+                        ptypes.append(p.rsplit(None, 1)[0] if ' ' in p else p)
+                sig = '(' + ''.join(type_sig(t, imports, pkg) for t in ptypes) + ')' + type_sig(ret, imports, pkg)
+                found.append({'cls': cls, 'name': name, 'static': 'static' in mods, 'sig': sig,
+                              'ptypes': ptypes, 'ret': ret, 'decl': m.group(0).strip()})
+    return found
+
+
+def arg_expr(t):
+    t = t.strip()
+    if t == 'String':
+        return 'new StringObject(vm, input)'
+    if t == 'byte[]':
+        return 'new ByteArray(vm, input.getBytes())'
+    if t == 'int[]':
+        return 'new IntArray(vm, new int[]{1, 2, 3})'
+    if t in ('int', 'short', 'byte', 'char'):
+        return '0'
+    if t == 'long':
+        return '0L'
+    if t == 'boolean':
+        return 'false'
+    if t in ('float', 'double'):
+        return '0'
+    if t.endswith('Context'):
+        return 'vm.resolveClass("android/content/Context").newObject(null)'
+    return f'null /* TODO {t} */'
+
+
+def call_line(n, idx):
+    ret = n['ret']
+    kind = {'boolean': 'Boolean', 'int': 'Int', 'long': 'Long', 'void': ''}.get(ret, 'Object')
+    args = ', '.join(arg_expr(t) for t in n['ptypes'])
+    args = (', ' + args) if args else ''
+    target = f'c{idx}' if n['static'] else f'c{idx}.newObject(null)'
+    meth = ('callStaticJniMethod' if n['static'] else 'callJniMethod') + kind
+    call = f'{target}.{meth}(emu, "{n["name"]}{n["sig"]}"{args})'
+    if kind == 'Object':
+        return f'        Object r{idx} = {call}; System.out.println("[{n["name"]}] => " + show(r{idx}));'
+    if kind == '':
+        return f'        {call}; System.out.println("[{n["name"]}] => void");'
+    return f'        System.out.println("[{n["name"]}] => " + {call});'
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ('-h', '--help'):
+        print(__doc__)
+        sys.exit(0 if a else 1)
+    so = os.path.abspath(a[0])
+    apk = None
+    out = 'Run.java'
+    if '--apk' in a:
+        apk = os.path.abspath(a[a.index('--apk') + 1])
+    if '-o' in a:
+        out = a[a.index('-o') + 1]
+    if not os.path.isfile(so):
+        die(f'no such file: {so}')
+    bits = elf_arch(so)
+    exports, has_onload = jni_exports(so)
+
+    natives = []
+    if apk:
+        res = subprocess.run(['jadx-decomp', apk], capture_output=True, text=True)
+        m = re.search(r'^== output:\s+(\S+)', res.stdout, re.M)
+        if not m:
+            die('jadx-decomp failed: ' + res.stderr[-500:])
+        natives = java_natives(os.path.join(m.group(1), 'sources'))
+        exported = {(c, n) for _, c, n in exports}
+        if exports:  # keep natives implemented by THIS .so (Java_ export) or possibly via RegisterNatives
+            natives = [n for n in natives if (n['cls'], n['name']) in exported or has_onload]
+
+    classes = []
+    for n in natives:
+        if n['cls'] not in classes:
+            classes.append(n['cls'])
+    for _, c, _ in exports:
+        if c not in classes:
+            classes.append(c)
+
+    L = []
+    L.append(f'// Generated by unidbg-new for {so}')
+    L.append(f'// Run: unidbg-run {out} [input]     (verbose JNI trace is on; RegisterNatives mappings are printed by JNI_OnLoad)')
+    L.append('// Java exports: ' + (', '.join(f'{c}.{m}' for _, c, m in exports) or 'none (natives are registered in JNI_OnLoad)'))
+    for n in natives:
+        L.append(f'// jadx: {n["cls"]}: {n["decl"]}')
+    L += [
+        'import com.github.unidbg.AndroidEmulator;',
+        'import com.github.unidbg.Module;',
+        'import com.github.unidbg.linux.android.AndroidEmulatorBuilder;',
+        'import com.github.unidbg.linux.android.AndroidResolver;',
+        'import com.github.unidbg.linux.android.dvm.*;',
+        'import com.github.unidbg.linux.android.dvm.array.*;',
+        'import com.github.unidbg.memory.Memory;',
+        'import java.io.File;',
+        '',
+        'public class Run extends AbstractJni {',
+        f'    static final String SO = "{so}";',
+        f'    static final String APK = {chr(34) + apk + chr(34) if apk else "null"};',
+        '',
+        '    static String show(Object o) {',
+        '        if (o instanceof DvmObject) o = ((DvmObject<?>) o).getValue();',
+        '        if (o instanceof byte[]) { StringBuilder sb = new StringBuilder("hex:"); for (byte b : (byte[]) o) sb.append(String.format("%02x", b)); return sb + " str:" + new String((byte[]) o); }',
+        '        return String.valueOf(o);',
+        '    }',
+        '',
+        '    public static void main(String[] args) throws Exception {',
+        '        String input = args.length > 0 ? args[0] : "test";',
+        f'        AndroidEmulator emu = AndroidEmulatorBuilder.for{bits}Bit().setProcessName("polaris.unidbg").build();',
+        '        Memory memory = emu.getMemory();',
+        '        memory.setLibraryResolver(new AndroidResolver(23));',
+        '        VM vm = APK != null ? emu.createDalvikVM(new File(APK)) : emu.createDalvikVM();',
+        '        vm.setJni(new Run());',
+        '        vm.setVerbose(true);',
+        '        DalvikModule dm = vm.loadLibrary(new File(SO), true);',
+        '        Module module = dm.getModule();',
+        '        System.out.println("[unidbg] " + module.name + " base=0x" + Long.toHexString(module.base) + " size=0x" + Long.toHexString(module.size));',
+        '        dm.callJNI_OnLoad(emu);',
+        '        // Hook/patch examples (offsets as in ghidra-decomp/r2 with image base 0):',
+        '        //   emu.attach().addBreakPoint(module.base + 0x1234);            // debugger console on hit',
+        '        //   long ret = module.callFunction(emu, 0x1234, arg1, arg2).longValue();   // call a non-JNI function directly',
+    ]
+    for i, c in enumerate(classes):
+        L.append(f'        DvmClass c{i} = vm.resolveClass("{c}");')
+    for n in natives:
+        L.append(call_line(n, classes.index(n['cls'])))
+    if not natives:
+        for _, c, m in exports:
+            i = classes.index(c)
+            L.append(f'        // TODO signature from jadx: c{i}.callStaticJniMethodBoolean(emu, "{m}(Ljava/lang/String;)Z", new StringObject(vm, input));')
+    L += [
+        '        emu.close();',
+        '    }',
+        '',
+        '    // When the .so calls back into Java, unidbg stops with UnsupportedOperationException(<signature>).',
+        '    // Implement that signature here, e.g.:',
+        '    // @Override public DvmObject<?> callObjectMethodV(BaseVM vm, DvmObject<?> obj, String signature, VaList vaList) {',
+        '    //     if (signature.equals("android/content/Context->getPackageName()Ljava/lang/String;")) return new StringObject(vm, "com.example");',
+        '    //     return super.callObjectMethodV(vm, obj, signature, vaList);',
+        '    // }',
+        '}',
+    ]
+    with open(out, 'w') as f:
+        f.write('\n'.join(L) + '\n')
+    print(f'[unidbg-new] arm{bits} .so, {len(exports)} Java_ exports, JNI_OnLoad={has_onload}, {len(natives)} native decls -> {out}')
+    print(f'[unidbg-new] next: unidbg-run {out} [input]')
+
+
+if __name__ == '__main__':
+    main()

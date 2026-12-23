@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""re-triage: identify reverse-engineering samples and print the exact next commands.
+
+usage: re-triage [file ...]        (default: every regular file under the current dir, depth <= 2)
+
+For each sample: format/arch, stripped/static, packer (UPX), language/runtime (Go, Rust, .NET,
+PyInstaller, pyc, APK/DEX, WASM, firmware), crypto constants (findcrypt), interesting strings,
+and the recommended commands for this image (ghidra-decomp, jadx-decomp, ilspycmd, pycdc, ...).
+"""
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+SKIP_DIRS = {'.git', '.saturn-re', '.saturn-gdb-cache', '__pycache__', 'node_modules'}
+MAX_READ = 64 * 1024 * 1024
+HINT_RE = re.compile(rb'(?i)(flag|ctf\{|correct|wrong|right|success|fail|invalid|try again|congrat|password|input|key)')
+
+ELF_MACH = {3: 'x86', 62: 'x86-64', 40: 'ARM', 183: 'AArch64', 8: 'MIPS', 243: 'RISC-V', 20: 'PPC', 21: 'PPC64', 2: 'SPARC', 258: 'LoongArch'}
+PE_MACH = {0x14c: 'x86', 0x8664: 'x86-64', 0x1c0: 'ARM', 0xaa64: 'AArch64'}
+HAS_GHIDRA = os.path.exists(os.path.join(os.environ.get('GHIDRA_HOME', '/opt/ghidra'), 'support', 'analyzeHeadless'))
+
+
+def decomp_cmds(rel, func):
+    """Decompiler commands: ghidra-decomp when Ghidra is in the image, otherwise r2 pseudo-C."""
+    if HAS_GHIDRA:
+        return [f"ghidra-decomp --list {rel} | head -60", f"ghidra-decomp {rel} {func}"]
+    return [f"r2 -q -e scr.color=0 -c 'aaa; afl' {rel} | head -60", f"r2 -q -e scr.color=0 -c 'aaa; pdc @ {func}' {rel}"]
+
+
+def run(cmd, timeout=60):
+    if not shutil.which(cmd[0]):
+        return ''
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors='replace').stdout
+    except Exception:
+        return ''
+
+
+def elf_info(d):
+    bits = 64 if d[4] == 2 else 32
+    le = d[5] == 1
+    e = '<' if le else '>'
+    mach = struct.unpack_from(e + 'H', d, 18)[0]
+    etype = struct.unpack_from(e + 'H', d, 16)[0]
+    if bits == 64:
+        phoff, shoff = struct.unpack_from(e + 'QQ', d, 32)
+        phentsize, phnum, shentsize, shnum, shstrndx = struct.unpack_from(e + 'HHHHH', d, 54)
+    else:
+        phoff, shoff = struct.unpack_from(e + 'II', d, 28)
+        phentsize, phnum, shentsize, shnum, shstrndx = struct.unpack_from(e + 'HHHHH', d, 42)
+    interp = False
+    for i in range(phnum):
+        off = phoff + i * phentsize
+        if off + 4 <= len(d) and struct.unpack_from(e + 'I', d, off)[0] == 3:
+            interp = True
+    names = []
+    try:
+        def sh(i):
+            off = shoff + i * shentsize
+            if bits == 64:
+                name, _, _, _, offset, size = struct.unpack_from(e + 'IIQQQQ', d, off)
+            else:
+                name, _, _, _, offset, size = struct.unpack_from(e + 'IIIIII', d, off)
+            return name, offset, size
+        _, stro, strs = sh(shstrndx)
+        tab = d[stro:stro + strs]
+        for i in range(shnum):
+            n = sh(i)[0]
+            names.append(tab[n:tab.index(b'\0', n)].decode('latin1'))
+    except Exception:
+        pass
+    arch = ELF_MACH.get(mach, f'machine={mach}')
+    kind = {2: 'EXEC', 3: 'DYN/PIE', 1: 'REL(.o/.ko)', 4: 'CORE'}.get(etype, str(etype))
+    return {
+        'desc': f"ELF{bits} {'LE' if le else 'BE'} {arch} {kind}",
+        'arch': arch,
+        'stripped': '.symtab' not in names,
+        'static': not interp,
+        'sections': names,
+    }
+
+
+def pe_info(d):
+    off = struct.unpack_from('<I', d, 0x3c)[0]
+    if d[off:off + 4] != b'PE\0\0':
+        return None
+    mach = struct.unpack_from('<H', d, off + 4)[0]
+    opt = off + 24
+    magic = struct.unpack_from('<H', d, opt)[0]
+    dd = opt + (96 if magic == 0x10b else 112)
+    clr_rva = struct.unpack_from('<I', d, dd + 14 * 8)[0] if len(d) > dd + 14 * 8 + 4 else 0
+    return {'desc': f"PE{'32+' if magic == 0x20b else '32'} {PE_MACH.get(mach, hex(mach))}", 'dotnet': clr_rva != 0}
+
+
+def triage(path):
+    size = os.path.getsize(path)
+    with open(path, 'rb') as f:
+        d = f.read(MAX_READ)
+    tags, cmds, notes = [], [], []
+    rel = os.path.relpath(path)
+
+    if d[:4] == b'\x7fELF':
+        info = elf_info(d)
+        tags.append(info['desc'])
+        tags.append('stripped' if info['stripped'] else 'symbols')
+        tags.append('static' if info['static'] else 'dynamic')
+        if info['arch'] not in ('x86', 'x86-64'):
+            notes.append(f"non-x86: run with qemu-<arch> (ls /usr/bin/qemu-*), debug via qemu-<arch> -g 1234 + gdb-multiarch")
+        cmds += decomp_cmds(rel, 'main') + [f"checksec --file={rel}"]
+    elif d[:2] == b'MZ':
+        info = pe_info(d)
+        if info:
+            tags.append(info['desc'])
+            if info['dotnet']:
+                tags.append('.NET assembly')
+                cmds += [f"ilspycmd {rel} -o /workspace/.saturn-re/ilspy/ -p   # whole project", f"ilspycmd {rel} | less   # single C# dump"]
+            else:
+                cmds += decomp_cmds(rel, 'entry0' if not HAS_GHIDRA else 'entry')
+                notes.append('PE cannot run natively here; reverse statically (wine is not installed)')
+    elif d[:4] == b'dex\n':
+        tags.append('DEX')
+        cmds.append(f"jadx-decomp {rel}")
+    elif d[:4] == b'PK\x03\x04':
+        if b'classes.dex' in d or b'AndroidManifest.xml' in d:
+            tags.append('APK')
+            cmds += [f"jadx-decomp {rel}", f"apktool d -f -o /workspace/.saturn-re/apktool {rel}   # smali + raw resources"]
+            libs = sorted(set(m.group().decode() for m in re.finditer(rb'lib/(arm64-v8a|armeabi-v7a|armeabi|x86_64|x86)/[\w.+-]+\.so', d)))
+            if libs:
+                tags.append('native libs: ' + ' '.join(libs))
+                arm = [x for x in libs if 'arm64' in x] or [x for x in libs if '/arm' in x]
+                if arm:
+                    cmds += [f"mkdir -p /workspace/.saturn-re/apk && unzip -o -q {rel} '{arm[0]}' -d /workspace/.saturn-re/apk",
+                             f"unidbg-new /workspace/.saturn-re/apk/{arm[0]} --apk {rel} && unidbg-run Run.java <input>   # emulate JNI natives"]
+        elif b'META-INF/MANIFEST.MF' in d or path.endswith('.jar'):
+            tags.append('JAR')
+            cmds.append(f"jadx-decomp {rel}")
+        else:
+            tags.append('ZIP')
+            cmds.append(f"7z l {rel}")
+    elif d[:4] == b'\0asm':
+        tags.append('WASM')
+        cmds += [f"wasm2wat {rel} -o /workspace/.saturn-re/{os.path.basename(rel)}.wat   # readable text form",
+                 f"wasm2c {rel} -o /workspace/.saturn-re/{os.path.basename(rel)}.c   # C translation (grep exported funcs)",
+                 "node -e 'WebAssembly.instantiate(require(\"fs\").readFileSync(process.argv[1]),{}).then(m=>console.log(Object.keys(m.instance.exports)))' " + rel]
+    elif d[:4] in (b'\xca\xfe\xba\xbe', b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe'):
+        tags.append('Mach-O / Java class')
+        cmds.append(decomp_cmds(rel, 'main')[0])
+    elif len(d) >= 16 and d[2:4] == b'\r\n' and path.endswith('.pyc'):
+        tags.append('Python bytecode (.pyc)')
+        cmds.append(f"pyc-decomp {rel}   # pycdc source + bytecode disassembly when decompilation is incomplete")
+
+    # cross-format markers
+    if b'UPX!' in d:
+        tags.append('UPX packed')
+        cmds.insert(0, f"cp {rel} {rel}.unpacked && upx -d {rel}.unpacked   # analyse the copy, verify on original")
+    if b'MEI\x0c\x0b\x0a\x0b\x0e' in d or b'pyi-runtime-tmpdir' in d or b'PYZ-00.pyz' in d:
+        tags.append('PyInstaller')
+        cmds.insert(0, f"cd /workspace/.saturn-re && pyinstxtractor {os.path.abspath(path)} && ls *_extracted   # then: pycdc <main>.pyc")
+    if b'Go build ID' in d or b'runtime.gopanic' in d or b'.gopclntab' in d:
+        tags.append('Go')
+        cmds.insert(0, f"GoReSym -t -d -p {rel} > /workspace/.saturn-re/goresym.json   # recover func names/types")
+        notes.append('Go: user code is main.* / <module>.*; skip runtime.*')
+    if b'/rustc/' in d or b'rust_panic' in d or b'core::panicking' in d:
+        tags.append('Rust')
+        notes.append('Rust: locate user code via panic strings containing src/main.rs / src/*.rs paths')
+    if b'Nuitka' in d or b'__compiled__' in d:
+        tags.append('Nuitka')
+    if not tags:
+        ft = run(['file', '-b', path]).strip()
+        tags.append(ft or 'unknown')
+        if not ft.startswith(('ASCII', 'UTF-8', 'Unicode')) and 'text' not in ft:
+            cmds += [f"binwalk {rel}   # embedded files / filesystems", f"binwalk -e -C /workspace/.saturn-re/binwalk {rel}"]
+
+    crypto = []
+    out = run(['findcrypt', path], timeout=120)
+    for line in out.splitlines():
+        if line and not line.startswith('0x'):
+            name = line.split()[0]
+            if name not in crypto:
+                crypto.append(name)
+
+    hints = []
+    for m in re.finditer(rb'[\x20-\x7e]{5,}', d):
+        s = m.group()
+        if HINT_RE.search(s) and len(hints) < 20:
+            hints.append(f"0x{m.start():x}: {s[:100].decode()}")
+
+    print(f"\n=== {rel}  ({size} bytes)")
+    print('  type   : ' + ', '.join(tags))
+    if crypto:
+        print('  crypto : ' + ', '.join(crypto[:20]) + '   (offsets: findcrypt ' + rel + ')')
+    for n in notes:
+        print('  note   : ' + n)
+    if hints:
+        print('  strings:')
+        for h in hints:
+            print('    ' + h)
+    if cmds:
+        print('  next   :')
+        for c in cmds:
+            print('    $ ' + c)
+
+
+def main():
+    files = sys.argv[1:]
+    if any(a in ('-h', '--help') for a in files):
+        print(__doc__)
+        return
+    if not files:
+        for root, dirs, names in os.walk('.'):
+            dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not x.startswith('.')]
+            if root.count(os.sep) >= 2:
+                dirs[:] = []
+            for n in names:
+                p = os.path.join(root, n)
+                if os.path.isfile(p) and not os.path.islink(p) and not n.endswith(('.md', '.txt', '.py', '.c', '.json')):
+                    files.append(p)
+    os.makedirs('/workspace/.saturn-re', exist_ok=True) if os.path.isdir('/workspace') else None
+    for p in files:
+        try:
+            triage(p)
+        except Exception as e:
+            print(f"\n=== {p}: triage error: {e}")
+
+
+if __name__ == '__main__':
+    main()

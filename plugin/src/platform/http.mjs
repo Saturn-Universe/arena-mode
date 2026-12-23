@@ -1,3 +1,6 @@
+import http from 'node:http';
+import https from 'node:https';
+import { Readable } from 'node:stream';
 import { fail, safeSegment } from '../board.mjs';
 
 const captcha =
@@ -6,7 +9,108 @@ const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 const maxAttachmentBytes = 64 * 1024 * 1024;
 const maxDownloadRedirects = 5;
 
-export function createTransport(baseUrl, auth, registerSecret, fetcher = fetch) {
+function createInsecureFetch() {
+  return async function insecureFetch(input, init = {}) {
+    const url = input instanceof URL ? input : new URL(String(input));
+    const method = String(init.method ?? 'GET').toUpperCase();
+    const headersObj = {};
+    if (init.headers) {
+      const hdrs = new Headers(init.headers);
+      for (const [key, value] of hdrs.entries()) {
+        headersObj[key] = value;
+      }
+    }
+    let bodyBuf;
+    if (init.body !== undefined && init.body !== null) {
+      if (Buffer.isBuffer(init.body)) {
+        bodyBuf = init.body;
+      } else if (init.body instanceof Uint8Array) {
+        bodyBuf = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+      } else if (typeof init.body === 'string') {
+        bodyBuf = Buffer.from(init.body, 'utf8');
+      } else if (init.body instanceof URLSearchParams) {
+        bodyBuf = Buffer.from(init.body.toString(), 'utf8');
+        if (!headersObj['content-type']) {
+          headersObj['content-type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+        }
+      } else {
+        const tmp = new Response(init.body);
+        const ct = tmp.headers.get('content-type');
+        if (ct && !headersObj['content-type']) headersObj['content-type'] = ct;
+        bodyBuf = Buffer.from(await tmp.arrayBuffer());
+      }
+      if (headersObj['content-length'] === undefined) {
+        headersObj['content-length'] = String(bodyBuf.byteLength);
+      }
+    }
+    const client = url.protocol === 'https:' ? https : http;
+    return new Promise((resolve, reject) => {
+      const req = client.request(
+        url,
+        {
+          method,
+          headers: headersObj,
+          ...(url.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
+        },
+        (res) => {
+          const resHeaders = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (Array.isArray(value)) {
+              for (const item of value) resHeaders.append(key, String(item));
+            } else if (value !== undefined) {
+              resHeaders.append(key, String(value));
+            }
+          }
+          const status = res.statusCode ?? 0;
+          const webStream = Readable.toWeb(res);
+          let consumed = false;
+          const readAll = async () => {
+            if (consumed) return Buffer.alloc(0);
+            consumed = true;
+            const chunks = [];
+            for await (const chunk of res) {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            }
+            return Buffer.concat(chunks);
+          };
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            statusText: res.statusMessage ?? '',
+            url: url.toString(),
+            headers: resHeaders,
+            body: webStream,
+            text: async () => (await readAll()).toString('utf8'),
+            json: async () => JSON.parse((await readAll()).toString('utf8')),
+            arrayBuffer: async () => {
+              const buf = await readAll();
+              return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+            },
+          });
+        },
+      );
+      const signal = init.signal;
+      const onAbort = () => {
+        req.destroy(signal?.reason instanceof Error ? signal.reason : new Error('Request aborted'));
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        req.on('close', () => signal.removeEventListener('abort', onAbort));
+      }
+      req.on('error', reject);
+      if (bodyBuf) req.write(bodyBuf);
+      req.end();
+    });
+  };
+}
+
+export function createTransport(baseUrl, auth, registerSecret, fetcher = fetch, options = {}) {
+  const effectiveFetch =
+    options?.insecureTls === true && fetcher === fetch ? createInsecureFetch() : fetcher;
   for (const value of [auth.token, auth.cookie, auth.password]) {
     if (typeof value === 'string' && value) registerSecret(value);
   }
@@ -36,7 +140,7 @@ export function createTransport(baseUrl, auth, registerSecret, fetcher = fetch) 
     const value = part.slice(at + 1).trim();
     const key = `${name}\0${cookiePath}`;
     if (value) {
-      registerSecret(value);
+      if (value.length >= 6) registerSecret(value);
       cookies.set(key, { name, value, path: cookiePath });
       return true;
     }
@@ -70,7 +174,7 @@ export function createTransport(baseUrl, auth, registerSecret, fetcher = fetch) 
       cookies.delete(key);
       return;
     }
-    registerSecret(value);
+    if (value.length >= 6) registerSecret(value);
     cookies.set(key, { name, value, path: cookiePath });
   }
   for (const part of (auth.cookie ?? '').split(';')) saveCookiePart(part);
@@ -109,7 +213,7 @@ export function createTransport(baseUrl, auth, registerSecret, fetcher = fetch) 
     let response;
     try {
       const timeout = AbortSignal.timeout(20_000);
-      response = await fetcher(destination, {
+      response = await effectiveFetch(destination, {
         method,
         headers: requestHeaders,
         body,
@@ -194,7 +298,7 @@ export function createTransport(baseUrl, auth, registerSecret, fetcher = fetch) 
       }
       try {
         const timeout = AbortSignal.timeout(20_000);
-        response = await fetcher(currentUrl, {
+        response = await effectiveFetch(currentUrl, {
           method: currentMethod,
           headers: requestHeaders,
           body: currentBody,
@@ -278,9 +382,12 @@ export function createTransport(baseUrl, auth, registerSecret, fetcher = fetch) 
 
 export function checkCaptcha(text, status) {
   if (status === 429 || captcha.test(text))
-    throw fail(
-      'PLATFORM_CAPTCHA_REQUIRED',
-      'The platform requested verification. Use a valid Cookie or Token.',
+    throw Object.assign(
+      fail(
+        'PLATFORM_CAPTCHA_REQUIRED',
+        'The platform requested verification. Use a valid Cookie or Token.',
+      ),
+      status !== undefined ? { status } : {},
     );
 }
 

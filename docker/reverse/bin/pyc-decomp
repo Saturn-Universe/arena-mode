@@ -1,0 +1,13 @@
+#!/bin/sh
+# pyc-decomp: decompile a .pyc with pycdc; if pycdc reports unsupported opcodes or an incomplete
+# result (common for Python >= 3.11), also print the pycdas bytecode disassembly so the missing
+# parts can be reconstructed by hand.
+#   pyc-decomp <file.pyc>
+[ $# -ge 1 ] || { sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+out=$(pycdc "$1" 2>&1)
+printf '%s\n' "$out"
+if printf '%s' "$out" | grep -q -E 'Unsupported (opcode|Node)|Decompyle incomplete|WARNING'; then
+  echo
+  echo "# ===== pycdc was incomplete: bytecode disassembly (pycdas) follows ====="
+  pycdas "$1"
+fi

@@ -45,7 +45,7 @@ Before opening GDB, gather exact static anchors with `file`, `readelf`, `objdump
 Run one `gdb_snapshot` targeting the first key function or crash site:
 - Keep `auto_patch_libc: true`.
 - Record `effective_binary`, `patch_info`, and `vmmap.bases` (`pie`, `libc`, `ld`, `heap`).
-- If this single snapshot answers your question, record verified facts (`ctf_record_fact`) and proceed without opening a persistent session.
+- If this single snapshot answers your question, record verified facts (`arena_record_fact`) and proceed without opening a persistent session.
 
 ### Step 3: Focused Persistent Session (When Multi-Step Is Needed)
 1. Call `gdb_open` in the appropriate mode (`launch`, `attach`, `core`, or `remote`).
@@ -69,7 +69,7 @@ Call `gdb_inspect` with the smallest useful `views` subset:
 Use `gdb_eval` only when structured views are insufficient (e.g., `bt`, `x/20gx ...`, `info proc mappings`, `add-symbol-file`, `hbreak`).
 
 ### Step 5: Persist Facts & Close Session
-1. Immediately persist confirmed offsets, addresses, memory layouts, or falsified hypotheses via `ctf_record_fact` / `ctf_record_hypothesis`.
+1. Immediately persist confirmed offsets, addresses, memory layouts, or falsified hypotheses via `arena_record_fact` / `arena_record_hypothesis`.
 2. Call `gdb_close({ session_id })` before starting another session or switching to script iteration.
 
 ## 4. Common Anti-Patterns to Avoid

@@ -6,6 +6,7 @@ import { createServer, request as httpRequest, Server } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import plugin from '../plugin/index.mjs';
@@ -116,7 +117,7 @@ async function host(root, config = {}, options = {}) {
   const logger = { info: () => {}, error: () => {} };
   await plugin.setup(
     {
-      pluginId: 'ctf',
+      pluginId: 'arena',
       defineArtifactExchange: options.defineArtifactExchange,
       pluginVersion: plugin.version,
       workspaceRoot: root,
@@ -133,7 +134,7 @@ async function host(root, config = {}, options = {}) {
       },
       resolveSessionPaths:
         options.resolveSessionPaths ??
-        ((sessionId) => resolvePluginSessionPaths(root, sessionId, 'ctf')),
+        ((sessionId) => resolvePluginSessionPaths(root, sessionId, 'arena')),
       onWorkerLifecycle: (listener) => {
         lifecycleListeners.add(listener);
         return () => lifecycleListeners.delete(listener);
@@ -207,7 +208,7 @@ async function host(root, config = {}, options = {}) {
         signal: AbortSignal.timeout(5_000),
         logger,
       };
-      return (await handlers.get('ctf_' + name).invoke(input, context)).outcome;
+      return (await handlers.get('arena_' + name).invoke(input, context)).outcome;
     },
   };
 }
@@ -305,7 +306,7 @@ it('scans challenges, persists state across restarts, and shares a ledger only w
   matchSubset(await a.call('query_ledger', { challengeId: '../task_01' }), {
     error: { code: 'INVALID_PATH' },
   });
-  const jsonl = await readFile(path.join(root, '.saturn/plugins/ctf/ledgers/task_01.jsonl'), 'utf8');
+  const jsonl = await readFile(path.join(root, '.saturn/plugins/arena/ledgers/task_01.jsonl'), 'utf8');
   assert.deepEqual(
     jsonl
       .trim()
@@ -410,7 +411,7 @@ it('authenticates CTFd with the login nonce and rejects traversal and CAPTCHA re
   attachment = '/files/hash/data.txt';
   matchSubset(payload(await a.call('platform_sync')), { imported: 1 });
   assert.equal(await readFile(path.join(root, 'ctfd-1/attachments/data.txt'), 'utf8'), 'fixture bytes');
-  assert.ok(!(await readFile(path.join(root, '.saturn/plugins/ctf/board.json'), 'utf8')).includes('ctfd-signed-value'));
+  assert.ok(!(await readFile(path.join(root, '.saturn/plugins/arena/board.json'), 'utf8')).includes('ctfd-signed-value'));
   matchSubset(
     await a.call('platform_connect', {
       platform: 'ctfd',
@@ -679,7 +680,7 @@ it('enforces wrong-answer dedupe, rate limit, and auto_submit gating on CTFd and
   matchSubset(payload(await autoHost.call('query_ledger', { challengeId: 'ctfd-1' })), {
     facts: [{ category: 'endpoint', confidence: 'verified' }],
   });
-  assert.ok(!(await readFile(path.join(root, '.saturn/plugins/ctf/ledgers/ctfd-1.jsonl'), 'utf8')).includes(ctfdSecret));
+  assert.ok(!(await readFile(path.join(root, '.saturn/plugins/arena/ledgers/ctfd-1.jsonl'), 'utf8')).includes(ctfdSecret));
   await reader.cancel().catch(() => {});
   await autoHost.stop();
 
@@ -1273,7 +1274,7 @@ it('completes setup when the board listener fails and clears its pending status'
   await a.stop();
 });
 
-it('auto-starts the board WebUI without ctf_board_init and falls back on EADDRINUSE', async () => {
+it('auto-starts the board WebUI without arena_board_init and falls back on EADDRINUSE', async () => {
   const root = await workspace();
   await mkdir(path.join(root, 'task_01'));
 
@@ -1409,7 +1410,7 @@ it('enforces board_token auth with Bearer/query/Cookie, allows board_public_host
   assert.equal((await proxyGet({ Host: 'evil.example.com', Authorization: `Bearer ${token}` })).status, 403);
   assert.equal((await proxyGet({ Host: publicHost, Origin: 'https://evil.example.com', Authorization: `Bearer ${token}` })).status, 403);
 
-  const boardDisk = await readFile(path.join(root, '.saturn/plugins/ctf/board.json'), 'utf8');
+  const boardDisk = await readFile(path.join(root, '.saturn/plugins/arena/board.json'), 'utf8');
   assert.ok(!boardDisk.includes(token));
   await reader.cancel().catch(() => {});
 });
@@ -1572,7 +1573,7 @@ it('syncs enriched CTF Plus metadata, filters compact board_status, and invokes 
   matchSubset(single.challenges[0], { id: 'ctfplus-10', solves: 312, hasContainer: false, description: 'A'.repeat(200) });
 });
 
-it('filters ctf_platform_sync and ctf_board_init by categories/challengeIds and tracks worker lifecycle', async () => {
+it('filters arena_platform_sync and arena_board_init by categories/challengeIds and tracks worker lifecycle', async () => {
   const root = await workspace();
   const gameUrl = await mockHttp((req, res) => {
     const url = req.url ?? '';
@@ -1760,7 +1761,7 @@ it('releases stale remote lease on stop when CTF Plus reports container already 
   });
 });
 
-it('normalizes container-relative artifact paths in ctf_board_update while rejecting traversal outside challenge', async () => {
+it('normalizes container-relative artifact paths in arena_board_update while rejecting traversal outside challenge', async () => {
   const root = await workspace();
   await mkdir(path.join(root, 'chal_01', 'attachments'), { recursive: true });
   await writeFile(path.join(root, 'chal_01', 'README.md'), 'Reverse me', 'utf8');
@@ -1818,7 +1819,7 @@ it('isolates session assets, boards, ledgers, connections, and leases under Opti
 
   await assert.rejects(access(path.join(root, 'ctfd-101')));
   await access(path.join(root, '.saturn', 'sessions', 'sess-a', 'assets', 'ctfd-101', 'attachments', 'bin101'));
-  await access(path.join(root, '.saturn', 'sessions', 'sess-a', 'plugins', 'ctf', 'board.json'));
+  await access(path.join(root, '.saturn', 'sessions', 'sess-a', 'plugins', 'arena', 'board.json'));
 
   payload(await a.call('platform_connect', { platform: 'ctfd', baseUrl, auth: { token: 'ctfd-token-b' } }, 'main', 'sess-b'));
   payload(await a.call('platform_sync', {}, 'main', 'sess-b'));
@@ -1952,7 +1953,7 @@ it('serializes concurrent platform calls per session and per shared account leas
   matchSubset(payload(resStart2), { status: 'blocked', code: 'REMOTE_QUOTA_EXCEEDED' });
 });
 
-it('supports ctf_board_register, dispatchCount retryBudgetWarning, 0o600 connection auto-reconnect, and explicit HTTP 451 failure text', async () => {
+it('supports arena_board_register, dispatchCount retryBudgetWarning, 0o600 connection auto-reconnect, and explicit HTTP 451 failure text', async () => {
   const root = await workspace();
   const authHeaders = [];
   let return451 = false;
@@ -2059,7 +2060,7 @@ it('supports ctf_board_register, dispatchCount retryBudgetWarning, 0o600 connect
   assert.ok(authHeaders.some((h) => h.includes('persisted-secret-token')));
 });
 
-it('ctf_export_writeup renders sanitized Markdown corpus from challenge ledger and strips flags, tokens, and endpoints', async () => {
+it('arena_export_writeup renders sanitized Markdown corpus from challenge ledger and strips flags, tokens, and endpoints', async () => {
   const root = await workspace();
   await mkdir(path.join(root, 'task_01'));
   await writeFile(path.join(root, 'task_01', 'README.md'), 'Heap note challenge');
@@ -2132,7 +2133,7 @@ it('ctf_export_writeup renders sanitized Markdown corpus from challenge ledger a
     }),
   );
 
-  assert.equal(exported.path, '.saturn-wiki/raw/ctf/TestCTF-2026/task_01.md');
+  assert.equal(exported.path, '.saturn-wiki/raw/arena/TestCTF-2026/task_01.md');
   assert.equal(exported.wikiStatus, 'local_only');
   assert.equal(exported.wikiRawRef, undefined);
   assert.deepEqual(exported.wikiImport, {
@@ -2191,22 +2192,25 @@ it('ctf_export_writeup renders sanitized Markdown corpus from challenge ledger a
   const customEvent = payload(
     await a.call('export_writeup', { challenge: 'task_01', event: 'CustomEvent', overwrite: true }),
   );
-  assert.equal(customEvent.path, '.saturn-wiki/raw/ctf/CustomEvent/task_01.md');
+  assert.equal(customEvent.path, '.saturn-wiki/raw/arena/CustomEvent/task_01.md');
 });
 
 it('pages historical counts from a separate Host data directory without creating a live board', async () => {
   const root = await workspace();
   const data = await workspace();
-  const resolveSessionPaths = id => resolvePluginSessionPaths(data, id, 'ctf');
-  for (let i = 0; i < 13; i++) {
-    const dir = resolveSessionPaths('archive-' + i).pluginDataDir;
+  const resolveSessionPaths = (id) => resolvePluginSessionPaths(data, id, 'arena');
+  for (let i = 0; i < 13; i += 1) {
+    const dir = resolveSessionPaths(`archive-${i}`).pluginDataDir;
     await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, 'board.json'), JSON.stringify({
-      challenges: [{ status: 'solved', summary: 'Notes', artifacts: ['missing.md'] }],
-    }));
+    await writeFile(
+      path.join(dir, 'board.json'),
+      JSON.stringify({
+        challenges: [{ status: 'solved', summary: 'Notes', artifacts: ['missing.md'] }],
+      }),
+    );
   }
   const a = await host(root, {}, { resolveSessionPaths });
-  const page = async archiveOffset => payload(await a.call('board_status', { archiveOffset }, 'main', 'new')).archive;
+  const page = async (archiveOffset) => payload(await a.call('board_status', { archiveOffset }, 'main', 'new')).archive;
   const first = await page(0);
   assert.equal(first.sessions.length, 12);
   assert.equal(first.sessions[0].attachmentReferences, 1);
@@ -2223,15 +2227,34 @@ it('archive inventory survives restart and retrospective reports leave both boar
   const previous = await host(root);
   const id = 'history-a';
   payload(await previous.call('scan_workspace', {}, 'main', id));
-  payload(await previous.call('record_fact', {
-    challengeId: 'task_01', category: 'primitive', confidence: 'verified',
-    summary: 'Recorded table dimensions', evidence: 'Counted the rows.',
-  }, 'main', id));
-  payload(await previous.call('board_update', {
-    challengeId: 'task_01', status: 'solved', summary: 'Reviewed notes.',
-  }, 'main', id));
+  payload(
+    await previous.call(
+      'record_fact',
+      {
+        challengeId: 'task_01',
+        category: 'primitive',
+        confidence: 'verified',
+        summary: 'Recorded table dimensions and key rows.',
+        evidence: 'Checked table header and row offsets.',
+      },
+      'main',
+      id,
+    ),
+  );
+  payload(
+    await previous.call(
+      'board_update',
+      {
+        challengeId: 'task_01',
+        status: 'solved',
+        summary: 'Reviewed notes.',
+      },
+      'main',
+      id,
+    ),
+  );
   await previous.stop();
-  const dir = resolvePluginSessionPaths(root, id, 'ctf').pluginDataDir;
+  const dir = resolvePluginSessionPaths(root, id, 'arena').pluginDataDir;
   const board = path.join(dir, 'board.json');
   const ledger = path.join(dir, 'ledgers', 'task_01.jsonl');
   const before = await Promise.all([readFile(board), readFile(ledger)]);
@@ -2265,35 +2288,90 @@ it('archive inventory survives restart and retrospective reports leave both boar
   await assert.rejects(access(ledger), { code: 'ENOENT' });
 });
 
-it('publishes only the sanitized local Markdown to an opted-in Wiki exchange', async () => {
+it('publishes only sanitized local Markdown to an opted-in Wiki exchange and rejects empty exports first', async () => {
   const root = await workspace();
   await mkdir(path.join(root, 'task_01'));
   let document;
-  const a = await host(root, { share_wiki_artifacts: true }, {
-    defineArtifactExchange: () => ({ publish: async (data) => {
-      document = data;
-      return { id: 'fixture' };
-    } }),
-  });
+  const a = await host(
+    root,
+    { share_wiki_artifacts: true },
+    {
+      defineArtifactExchange: () => ({
+        publish: async (data) => {
+          document = data;
+          return { id: 'fixture-rw' };
+        },
+      }),
+    },
+  );
   await a.call('scan_workspace');
   const args = { challenge: 'task_01', event: 'Example' };
   assert.equal((await a.call('export_writeup', args)).error.code, 'EMPTY_WRITEUP');
   assert.equal(document, undefined);
   await assert.rejects(access(path.join(root, '.saturn-wiki')), { code: 'ENOENT' });
   const exported = payload(await a.call('export_writeup', { ...args, summary: 'Reviewed notes.' }));
-  assert.deepEqual(exported.wikiArtifact, { id: 'fixture' });
+  assert.equal(exported.wikiStatus, 'handoff_ready');
+  assert.deepEqual(exported.wikiArtifact, { id: 'fixture-rw' });
   assert.equal(document.contract, 'saturn.markdown@1');
   assert.equal(document.consumer, 'knowledge-wiki');
   assert.deepEqual(document.bytes, await readFile(path.join(root, exported.path)));
 });
 
-it('ctf_export_writeup supports custom wiki_raw_dir, enforces role scope, and rejects path traversal and symlinks', async () => {
+it('setupCommands registers /arena-status and /arena-archive and reads sessions read-only', async () => {
+  const root = await workspace();
+  const saturnHome = await workspace();
+  const dir = resolvePluginSessionPaths(root, 'sess-cmd', 'arena').pluginDataDir;
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    path.join(dir, 'board.json'),
+    JSON.stringify({
+      metadata: { title: 'Demo CTF' },
+      challenges: [{ id: 'pwn1', category: 'pwn', status: 'solved', summary: 'ret2libc' }],
+    }),
+  );
+  const commands = new Map();
+  plugin.setupCommands({
+    registerCommand(name, fn) {
+      commands.set(name, fn);
+    },
+  });
+  assert.ok(commands.has('arena-status'));
+  assert.ok(commands.has('arena-archive'));
+
+  const pages = [];
+  const notices = [];
+  const ui = {
+    async page(title, text) {
+      pages.push({ title, text });
+    },
+    async notify(text) {
+      notices.push(text);
+    },
+    async select(_title, options) {
+      return options[0]?.id ?? null;
+    },
+  };
+  await commands.get('arena-status')({ args: '', workspaceRoot: root, saturnHome, modeRef: 'arena@1', ui });
+  assert.equal(pages.length, 1);
+  assert.match(pages[0].title, /sess-cmd/);
+  assert.match(pages[0].text, /Demo CTF/);
+  assert.match(pages[0].text, /pwn1/);
+
+  await commands.get('arena-archive')({ args: '', workspaceRoot: root, saturnHome, modeRef: 'arena@1', ui });
+  assert.equal(pages.length, 2);
+  assert.match(pages[1].title, /sess-cmd/);
+  assert.equal(notices.length, 0);
+});
+
+it('arena_export_writeup supports custom wiki_raw_dir, enforces role scope, and rejects path traversal and symlinks', async () => {
   const root = await workspace();
   await mkdir(path.join(root, 'task_01'));
   const a = await host(root, { wiki_raw_dir: 'docs/wiki/raw/ctf' });
   await a.call('scan_workspace');
 
-  const exported = payload(await a.call('export_writeup', { challenge: 'task_01', event: 'Finals', summary: 'Reviewed notes.' }));
+  const exported = payload(
+    await a.call('export_writeup', { challenge: 'task_01', event: 'Finals', summary: 'Reviewed notes.' }),
+  );
   assert.equal(exported.path, 'docs/wiki/raw/ctf/Finals/task_01.md');
   assert.equal(exported.wikiStatus, 'local_only');
   assert.equal(exported.wikiRawRef, undefined);
@@ -2339,10 +2417,13 @@ it('ctf_export_writeup supports custom wiki_raw_dir, enforces role scope, and re
     // Windows without Developer Mode / admin privilege may disallow directory symlinks.
   }
   if (symlinkCreated) {
-    matchSubset(await a.call('export_writeup', { challenge: 'task_01', event: 'SymlinkEvent', summary: 'Reviewed notes.' }), {
-      status: 'error',
-      error: { code: 'INVALID_PATH' },
-    });
+    matchSubset(
+      await a.call('export_writeup', { challenge: 'task_01', event: 'SymlinkEvent', summary: 'Reviewed notes.' }),
+      {
+        status: 'error',
+        error: { code: 'INVALID_PATH' },
+      },
+    );
   }
 });
 
@@ -2388,7 +2469,7 @@ it('returns actionable CHALLENGE_SCOPE_REQUIRED diagnostics for unbound, unregis
     );
     assert.match(res.error.message, /no bound workSubpath/i);
     assert.match(res.error.message, /Do not retry/i);
-    assert.match(res.error.message, /ctf_board_register/);
+    assert.match(res.error.message, /arena_board_register/);
   }
 
   // 2a. Worker with workSubpath before any challenge is registered on the board
@@ -2558,8 +2639,8 @@ it('sends CTFd CSRF-Token with refresh retry, unlocks free hints, exports connec
   assert.equal(started.port, 40001);
 
   // Completion guard holds completion while a remote instance lease is active
-  const guard = a.completionGuards.get('ctf-completion-guard');
-  assert.ok(guard, 'ctf-completion-guard must be registered');
+  const guard = a.completionGuards.get('rw-completion-guard');
+  assert.ok(guard, 'rw-completion-guard must be registered');
   const blocked = await guard({ runId: 'run-1', agentSessionId: 'main', turnId: 'turn-1', signal: AbortSignal.timeout(5000) });
   assert.equal(blocked.kind, 'continue');
   assert.match(blocked.reason, /ctfd-20/);
@@ -2606,7 +2687,7 @@ it('allows bound workers to omit challengeId on board_update/instance/submit and
   payload(await a.call('scan_workspace'));
   const boardUrl = await a.boardReady;
 
-  // Worker can omit challengeId on ctf_board_update (auto-resolved from workSubpath)
+  // Worker can omit challengeId on arena_board_update (auto-resolved from workSubpath)
   const updated = payload(await a.call('board_update', { status: 'running', summary: 'Working' }, 'worker'));
   assert.equal(updated.id, 'task_01');
   assert.equal(updated.status, 'running');
@@ -2631,7 +2712,7 @@ it('allows bound workers to omit challengeId on board_update/instance/submit and
   assert.equal(grantBody.grant, 'grant-for-run-1');
 
   // dev.10 evaluateToolPermission hook denies worker spawning > max_helpers_per_challenge and web_fetch to board UI
-  const policyHook = a.hooks.find((h) => h.id === 'ctf-policy-guard');
+  const policyHook = a.hooks.find((h) => h.id === 'arena-policy-guard');
   assert.ok(policyHook);
   assert.equal(
     await policyHook.beforeModelRequest({ runId: 'run-1', sessionId: 'default' }),
@@ -2667,7 +2748,7 @@ it('allows bound workers to omit challengeId on board_update/instance/submit and
   assert.equal(denyBoardFetch.decision, 'deny');
 });
 
-it('extracts ctfd-chall-manager connectionInfo via GET fallback and filters ctf_platform_sync by challengeIds', async () => {
+it('extracts ctfd-chall-manager connectionInfo via GET fallback and filters arena_platform_sync by challengeIds', async () => {
   const root = await workspace();
   const a = await host(root);
   const fetchedDetails = [];
@@ -2730,7 +2811,7 @@ it('blocks live-contest writeup web_search queries while allowing technical sear
     }),
   );
 
-  const policyHook = a.hooks.find((h) => h.id === 'ctf-policy-guard');
+  const policyHook = a.hooks.find((h) => h.id === 'arena-policy-guard');
   assert.ok(policyHook);
 
   for (const blockedQuery of [
@@ -2776,7 +2857,7 @@ it('blocks live-contest writeup web_search queries while allowing technical sear
   const root2 = await workspace();
   const b = await host(root2, { block_live_writeup_search: false });
   payload(await b.call('board_init', { title: 'TUCTF 2026' }));
-  const bHook = b.hooks.find((h) => h.id === 'ctf-policy-guard');
+  const bHook = b.hooks.find((h) => h.id === 'arena-policy-guard');
   const optOut = await bHook.evaluateToolPermission(
     { definition: { name: 'web_search' }, role: 'worker', runId: 'run-1', arguments: { query: 'TUCTF writeup' } },
     { decision: 'allow' },
@@ -2825,7 +2906,7 @@ it('prevents unverified platform solved status, persists wrong-answer dedupe acr
   });
 
   // Simulate a legacy ghost-solved entry on disk without platformVerified
-  const boardPath = path.join(root, '.saturn/plugins/ctf/board.json');
+  const boardPath = path.join(root, '.saturn/plugins/arena/board.json');
   const rawBoard = JSON.parse(await readFile(boardPath, 'utf8'));
   rawBoard.challenges[0].status = 'solved';
   await writeFile(boardPath, `${JSON.stringify(rawBoard, null, 2)}\n`);
@@ -2861,7 +2942,7 @@ it('prevents unverified platform solved status, persists wrong-answer dedupe acr
   assert.equal(afterSolve.platformVerified, true);
 });
 
-it('indexes shared attachments into relatedChallenges, exposes read-only verified facts in ctf_query_ledger, tracks locked hints, and emits reDispatchAudit', async () => {
+it('indexes shared attachments into relatedChallenges, exposes read-only verified facts in arena_query_ledger, tracks locked hints, and emits reDispatchAudit', async () => {
   const root = await workspace();
   const sharedBinary = Buffer.from('ELF-SHARED-CAR-GAME-CONNECT-BINARY-' + 'A'.repeat(128));
   const uniqueAsset = Buffer.from('UNIQUE-CRUMB-LOGGED-ZIP-CONTENT-' + 'B'.repeat(128));
@@ -3030,12 +3111,12 @@ it('injects challenge-scoped ledger XML with readable authorRole and caches per 
   const scanned = payload(await a.call('scan_workspace'));
   assert.match(scanned.workerPathHint, /\/workspace/);
 
-  const policyHook = a.hooks.find((h) => h.id === 'ctf-policy-guard');
+  const policyHook = a.hooks.find((h) => h.id === 'arena-policy-guard');
   assert.ok(policyHook);
   // Seed memberId mapping via evaluateToolPermission (just like Saturn Host does before tool execution)
   await policyHook.evaluateToolPermission(
     {
-      definition: { name: 'ctf_record_fact' },
+      definition: { name: 'arena_record_fact' },
       role: 'worker',
       runId: 'run-1',
       agentSessionId: 'w-uuid-4',
@@ -3076,10 +3157,10 @@ it('injects challenge-scoped ledger XML with readable authorRole and caches per 
   );
   assert.equal(f2.authorRole, 'main');
 
-  const providerEntry = a.contextProviders.find((entry) => entry.provider.id === 'ctf:fact-ledger');
-  assert.ok(providerEntry, 'ctf:fact-ledger context provider must be registered');
+  const providerEntry = a.contextProviders.find((entry) => entry.provider.id === 'arena:fact-ledger');
+  assert.ok(providerEntry, 'arena:fact-ledger context provider must be registered');
 
-  // Worker receives <ctf_fact_ledger challenge="web"> with author tags and secret redaction
+  // Worker receives <arena_fact_ledger challenge="web"> with author tags and secret redaction
   const workerCtx = await providerEntry.provider.collect({
     runId: 'run-1',
     sessionId: 'default',
@@ -3089,13 +3170,13 @@ it('injects challenge-scoped ledger XML with readable authorRole and caches per 
   });
   assert.equal(workerCtx.background.length, 1);
   const workerXml = workerCtx.background[0].text;
-  assert.match(workerXml, /<ctf_fact_ledger challenge="web">/);
+  assert.match(workerXml, /<arena_fact_ledger challenge="web">/);
   assert.match(workerXml, /\[F1 by blogworker4\]/);
   assert.match(workerXml, /\[REDACTED\]/);
   assert.ok(!workerXml.includes(secretValue));
 
   // Main skips prefix background ledger injection to avoid cross-turn prefix_changed KV-cache resets
-  // (Saturn#140); coordinator reads fresh ledger state via ctf_query_ledger instead.
+  // (Saturn#140); coordinator reads fresh ledger state via arena_query_ledger instead.
   const mainCtx = await providerEntry.provider.collect({
     runId: 'run-1',
     sessionId: 'default',
@@ -3161,7 +3242,7 @@ it('guards main spawn_team against missing/unregistered/duplicate workSubpath an
   await mkdir(path.join(root, 'pwn'), { recursive: true });
   await writeFile(path.join(root, 'pwn', 'README.md'), 'Pwn task');
   const a = await host(root);
-  const policyHook = a.hooks.find((h) => h.id === 'ctf-policy-guard');
+  const policyHook = a.hooks.find((h) => h.id === 'arena-policy-guard');
   assert.ok(policyHook);
 
   payload(await a.call('scan_workspace'));
@@ -3247,7 +3328,7 @@ it('guards main spawn_team against missing/unregistered/duplicate workSubpath an
   );
   assert.equal(allowDistinct.decision, 'allow');
 
-  // 6. Coordinator calling ctf_board_update with worker: "main" & status: "running" does not poison workerHistory or block lifecycle updates
+  // 6. Coordinator calling arena_board_update with worker: "main" & status: "running" does not poison workerHistory or block lifecycle updates
   const preUpdated = payload(await a.call('board_update', { challengeId: 'web', status: 'running', worker: 'main' }));
   assert.equal(preUpdated.worker, undefined);
   assert.equal(preUpdated.workerHistory, undefined);
@@ -3435,10 +3516,10 @@ it('lazily mirrors top-level local folders into main sandbox before first main r
   await writeFile(path.join(root, 'PWN', 'chal2', 'pwn'), 'ELF', 'utf8');
 
   const a = await host(root);
-  const policyHook = a.hooks.find((h) => h.id === 'ctf-policy-guard');
+  const policyHook = a.hooks.find((h) => h.id === 'arena-policy-guard');
   assert.ok(policyHook);
 
-  // Main calls list_dir before ever calling ctf_scan_workspace
+  // Main calls list_dir before ever calling arena_scan_workspace
   const perm1 = await policyHook.evaluateToolPermission(
     {
       definition: { name: 'list_dir' },
@@ -3498,7 +3579,7 @@ it('lazily mirrors top-level local folders into main sandbox before first main r
   assert.equal(a.syncWorkspaceSubpathsCalls.length, 2);
 });
 
-it('keeps compact ctf_board_status bounded for large boards and guards against reused spawn_team member IDs', async () => {
+it('keeps compact arena_board_status bounded for large boards and guards against reused spawn_team member IDs', async () => {
   const root = await workspace();
   // Create 15 challenges (>12) to verify subpath hint overflow messaging and compact status sizing
   for (let i = 1; i <= 15; i += 1) {
@@ -3510,7 +3591,7 @@ it('keeps compact ctf_board_status bounded for large boards and guards against r
   }
 
   const a = await host(root, { max_active_challenges: 4 });
-  const policyHook = a.hooks.find((h) => h.id === 'ctf-policy-guard');
+  const policyHook = a.hooks.find((h) => h.id === 'arena-policy-guard');
   assert.ok(policyHook);
 
   payload(await a.call('scan_workspace'));
@@ -3648,7 +3729,7 @@ it('keeps compact ctf_board_status bounded for large boards and guards against r
   // 7. After a host restart (fresh plugin instance), persisted workerHistory still blocks reusing fw-vm8
   await a.stop();
   const b = await host(root, { max_active_challenges: 4 });
-  const policyHookB = b.hooks.find((h) => h.id === 'ctf-policy-guard');
+  const policyHookB = b.hooks.find((h) => h.id === 'arena-policy-guard');
   payload(await b.call('board_status', { compact: true }));
   const denyAfterRestart = await policyHookB.evaluateToolPermission(
     {
@@ -3675,7 +3756,7 @@ it('supports external compact-runtime-home session paths outside workspaceRoot w
     return {
       sessionDir,
       assetsDir: path.join(sessionDir, 'assets'),
-      pluginDataDir: path.join(sessionDir, 'plugins', 'ctf'),
+      pluginDataDir: path.join(sessionDir, 'plugins', 'arena'),
     };
   };
 
@@ -3699,8 +3780,8 @@ it('supports external compact-runtime-home session paths outside workspaceRoot w
     ),
   );
 
-  await access(path.join(externalDataRoot, 'sessions', 'sess-ext', 'plugins', 'ctf', 'board.json'));
-  await access(path.join(externalDataRoot, 'sessions', 'sess-ext', 'plugins', 'ctf', 'ledgers', 'Crypto--rsa1.jsonl'));
+  await access(path.join(externalDataRoot, 'sessions', 'sess-ext', 'plugins', 'arena', 'board.json'));
+  await access(path.join(externalDataRoot, 'sessions', 'sess-ext', 'plugins', 'arena', 'ledgers', 'Crypto--rsa1.jsonl'));
   await assert.rejects(access(path.join(root, '.saturn')), { code: 'ENOENT' });
 
   // Platform sync writes attachments into external assetsDir cleanly
@@ -3779,7 +3860,7 @@ it('supports external compact-runtime-home session paths outside workspaceRoot w
   assert.equal(escaped.error.code, 'INVALID_PATH');
 });
 
-it('marks transient PLATFORM_UNREACHABLE retryable on ctf_platform_sync and surfaces degraded worker status and unknown effects in workerDiagnostics', async () => {
+it('marks transient PLATFORM_UNREACHABLE retryable on arena_platform_sync and surfaces degraded worker status and unknown effects in workerDiagnostics', async () => {
   const root = await workspace();
   await mkdir(path.join(root, 'web'), { recursive: true });
   await writeFile(path.join(root, 'web', 'README.md'), 'Web task');
@@ -3826,7 +3907,7 @@ it('marks transient PLATFORM_UNREACHABLE retryable on ctf_platform_sync and surf
     }),
   );
 
-  // Drop connections -> ctf_platform_sync returns retryable: true; ctf_platform_submit stays retryable: false
+  // Drop connections -> arena_platform_sync returns retryable: true; arena_platform_submit stays retryable: false
   failRequests = true;
   const syncErr = await a.call('platform_sync', {});
   assert.equal(syncErr.status, 'error');
@@ -3863,7 +3944,37 @@ it('marks transient PLATFORM_UNREACHABLE retryable on ctf_platform_sync and surf
   assert.equal(diag.lastError?.effect, 'unknown');
 });
 
-it('ctf_kernel_bootstrap materializes kenv.py with role/symlink guards and drives the minimalist kernel workflow', async () => {
+it('kenv.py reads QEMU metadata without treating wrapper options as QEMU options', async (t) => {
+  if (process.platform === 'win32') {
+    return t.skip('kenv.py imports POSIX pty/termios (runs inside Linux Docker sandbox)');
+  }
+  if (!await execFileAsync('python3', ['--version']).then(() => true, () => false)) {
+    return t.skip('python3 not available');
+  }
+  const script = path.join(await workspace(), 'run.sh');
+  const command = 'env -u -m timeout --foreground 300 /usr/bin/qemu-system-aarch64 -m 512M -append "console=ttyAMA0 quiet"';
+  await writeFile(script, `#!/bin/sh\nQEMU_NOTE=qemu-system-i386\n${command}\n`);
+  const kenv = fileURLToPath(new URL('../assets/kernel/kenv.py', import.meta.url));
+  const { stdout } = await execFileAsync('python3', ['-I', '-c', `
+import json, runpy, sys
+from pathlib import Path
+ns = runpy.run_path(sys.argv[1])
+info = ns["parse_run_script"](Path(sys.argv[2]))
+info["start_sh"] = ns["build_debug_start_sh"](Path(sys.argv[2]).parent, {"kernel": None, "rootfs": None, "rootfs_kind": "cpio"}, info)
+print(json.dumps(info))
+`, kenv, script]);
+  const info = JSON.parse(stdout);
+  matchSubset(info, {
+    arch: 'aarch64', qemu_bin: 'qemu-system-aarch64', memory: '512M',
+    append: 'console=ttyAMA0 quiet', raw_command: command,
+  });
+  assert.match(info.start_sh, /^exec qemu-system-aarch64 \\$/mu);
+  for (const leaked of ['--foreground', 'timeout', 'env -u', ' /usr/bin/']) {
+    assert.ok(!info.start_sh.includes(leaked), `start.sh leaked wrapper token ${leaked}`);
+  }
+});
+
+it('arena_kernel_bootstrap materializes kenv.py with role/symlink guards and drives the minimalist kernel workflow', async () => {
   const root = await workspace();
   const chalDir = path.join(root, 'kchal_01');
   await mkdir(chalDir, { recursive: true });
@@ -3891,14 +4002,22 @@ it('ctf_kernel_bootstrap materializes kenv.py with role/symlink guards and drive
   assert.equal(mainBoot.containerInstall, undefined);
   await rm(path.join(chalDir, 'kenv.py'));
 
-  // 2. Symlink at target path is rejected
+  // 2. Symlink at target path is rejected (skip symlink creation if Windows lacks privilege)
   await writeFile(path.join(root, 'outside.py'), '# outside\n', 'utf8');
-  await symlink(path.join(root, 'outside.py'), path.join(chalDir, 'kenv.py'));
-  matchSubset(await a.call('kernel_bootstrap', {}, 'worker'), {
-    status: 'error',
-    error: { code: 'INVALID_PATH' },
-  });
-  await rm(path.join(chalDir, 'kenv.py'));
+  let symlinkCreated = false;
+  try {
+    await symlink(path.join(root, 'outside.py'), path.join(chalDir, 'kenv.py'));
+    symlinkCreated = true;
+  } catch (err) {
+    if (process.platform !== 'win32' || err?.code !== 'EPERM') throw err;
+  }
+  if (symlinkCreated) {
+    matchSubset(await a.call('kernel_bootstrap', {}, 'worker'), {
+      status: 'error',
+      error: { code: 'INVALID_PATH' },
+    });
+    await rm(path.join(chalDir, 'kenv.py'));
+  }
 
   // 3. Worker materializes kenv.py + receives containerInstall one-liner; second call is idempotent unless overwrite=true
   const first = payload(await a.call('kernel_bootstrap', {}, 'worker'));
@@ -3926,7 +4045,7 @@ it('ctf_kernel_bootstrap materializes kenv.py with role/symlink guards and drive
       resolveSessionPaths: () => ({
         sessionDir: extSessionDir,
         assetsDir: path.join(extSessionDir, 'assets'),
-        pluginDataDir: path.join(extSessionDir, 'plugins', 'ctf'),
+        pluginDataDir: path.join(extSessionDir, 'plugins', 'arena'),
       }),
       resolveWorkspaceAssignment: async ({ agentSessionId }) =>
         agentSessionId === 'main'
@@ -3952,7 +4071,7 @@ it('ctf_kernel_bootstrap materializes kenv.py with role/symlink guards and drive
   const hasPython = await execFileAsync('python3', ['--version'])
     .then(() => true)
     .catch(() => false);
-  if (!hasPython) return;
+  if (!hasPython || process.platform === 'win32') return;
 
   // Verify containerInstall materializes kenv.py inside a separate empty directory
   const isolatedDir = await workspace();

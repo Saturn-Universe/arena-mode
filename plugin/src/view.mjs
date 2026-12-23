@@ -23,6 +23,46 @@ canvas:active { cursor: grabbing; }
 #controls button { padding: 5px 7px; border: 0; background: transparent; color: #5c5850;
   font: 10px ui-monospace, Consolas, monospace; letter-spacing: .12em; cursor: pointer; }
 #controls button:hover, #controls button:focus-visible { color: #f2efe9; }
+#controls button.active { color: #dfc79d; }
+#eng-drawer { position: absolute; top: 14px; right: 14px; bottom: 14px;
+  width: min(376px, calc(100vw - 28px)); overflow: auto; padding: 14px 15px;
+  background: rgba(12, 14, 21, 0.90); backdrop-filter: blur(18px);
+  border: 1px solid rgba(216, 195, 158, 0.26); border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0,0,0,0.62); overflow-wrap: anywhere;
+  font-size: 11px; line-height: 1.45; }
+#eng-drawer .eng-head { display: flex; align-items: baseline; justify-content: space-between;
+  gap: 8px; padding-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.08); }
+#eng-drawer .eng-title { font-size: 13px; font-weight: 600; color: #faf6ee; margin: 0; letter-spacing: .04em; }
+#eng-drawer .eng-meta { color: #8c8478; font-size: 10px; }
+#eng-drawer .eng-close { border: 0; background: transparent; color: #b3a896; font-size: 18px;
+  line-height: 1; padding: 2px 5px; cursor: pointer; }
+#eng-drawer .eng-close:hover { color: #faf6ee; }
+#eng-drawer .eng-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+#eng-drawer .eng-chip { padding: 2px 7px; border-radius: 4px; font-size: 10px;
+  background: rgba(223,199,157,0.10); border: 1px solid rgba(223,199,157,0.24); color: #dfc79d; }
+#eng-drawer .eng-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0 10px; }
+#eng-drawer .eng-kpi { padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.07); }
+#eng-drawer .eng-kpi-l { display: block; font-size: 9px; color: #8c8478; text-transform: uppercase; letter-spacing: .08em; }
+#eng-drawer .eng-kpi-v { display: block; font-size: 13px; font-weight: 600; color: #f2efe9; margin-top: 2px; }
+#eng-drawer .eng-sec { margin-top: 11px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.07); }
+#eng-drawer .eng-sec h3 { margin: 0 0 6px; font-size: 10px; font-weight: 600; letter-spacing: .09em;
+  text-transform: uppercase; color: #a49a8b; }
+#eng-drawer .eng-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
+#eng-drawer .eng-item { padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,0.025);
+  border-left: 2px solid rgba(216,195,158,0.35); }
+#eng-drawer .eng-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+#eng-drawer .eng-item-sub { color: #9c9487; font-size: 10px; margin-top: 2px; }
+#eng-drawer .eng-badge { display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 9px;
+  font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+#eng-drawer .b-critical { background: rgba(251,113,133,0.18); color: #fb7185; }
+#eng-drawer .b-high { background: rgba(251,191,36,0.18); color: #fbbf24; }
+#eng-drawer .b-medium { background: rgba(125,211,252,0.16); color: #7dd3fc; }
+#eng-drawer .b-low, #eng-drawer .b-info { background: rgba(148,163,184,0.16); color: #cbd5e1; }
+#eng-drawer .b-done, #eng-drawer .b-open, #eng-drawer .b-alive, #eng-drawer .b-verified { background: rgba(110,231,183,0.16); color: #6ee7b7; }
+#eng-drawer .b-active, #eng-drawer .b-candidate { background: rgba(125,211,252,0.16); color: #7dd3fc; }
+#eng-drawer .b-blocked, #eng-drawer .b-dead { background: rgba(251,113,133,0.16); color: #fb7185; }
+#eng-drawer .eng-empty { color: #68645e; font-style: italic; font-size: 10px; }
 #panel { position: absolute; top: 0; left: 0; width: min(312px, calc(100vw - 28px));
   max-height: calc(100% - 28px); overflow: auto; padding: 12px 13px;
   background: rgba(12, 14, 21, 0.92); backdrop-filter: blur(18px);
@@ -73,7 +113,11 @@ const title = document.querySelector('h1');
 const sessionSelect = document.getElementById('session-select');
 const metrics = [...document.querySelectorAll('.metric-value')];
 const panel = document.getElementById('panel');
+const engDrawer = document.getElementById('eng-drawer');
+const engToggle = document.getElementById('eng-toggle');
 const pauseButton = document.getElementById('pause');
+let engDrawerUserSet = false;
+let engDrawerOpen = false;
 const colors = { solved: '#6ee7b7', running: '#7dd3fc', blocked: '#fbbf24', queued: '#94a3b8' };
 const planetGlyphs = [' ', '·', ':', ';', '+', '*', '#'];
 const planetColors = ['#2b2824', '#524b41', '#857763', '#bca98d', '#e5d8c1', '#faf6ee'];
@@ -604,8 +648,176 @@ function accept(value) {
   document.title = value.metadata.title;
   updateTelemetry();
   renderPanel();
+  renderEngagement();
   void loadLedger();
 }
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function hasEngagementData(eng) {
+  if (!eng || typeof eng !== 'object') return false;
+  return Boolean(
+    (eng.scope && eng.scope.length) ||
+    (eng.objectives && eng.objectives.length) ||
+    (eng.findings && eng.findings.length) ||
+    (eng.assets && eng.assets.length) ||
+    (eng.edges && eng.edges.length) ||
+    (eng.access && eng.access.length) ||
+    (eng.c2 && eng.c2.length) ||
+    (eng.credentials && eng.credentials.length)
+  );
+}
+
+function renderEngagement() {
+  const eng = board.engagement;
+  const active = hasEngagementData(eng);
+  engToggle.hidden = !active;
+  if (!active) {
+    engDrawer.hidden = true;
+    return;
+  }
+  const c = eng.counts || {};
+  engToggle.textContent =
+    'GRAPH · ' + (c.assets || 0) + 'N/' + (c.openEdges || 0) + 'E/' + (c.verifiedFindings || 0) + 'F';
+  if (!engDrawerUserSet) engDrawerOpen = true;
+  engDrawer.hidden = !engDrawerOpen;
+  engToggle.classList.toggle('active', engDrawerOpen);
+  if (!engDrawerOpen) return;
+
+  engDrawer.replaceChildren();
+  const head = el('div', 'eng-head');
+  const titleWrap = el('div');
+  titleWrap.append(el('h2', 'eng-title', eng.engagement || 'Real-World Engagement'));
+  const metaParts = [eng.client, eng.window].filter(Boolean);
+  if (metaParts.length) titleWrap.append(el('div', 'eng-meta', metaParts.join(' · ')));
+  const closeBtn = el('button', 'eng-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', '关闭实网面板');
+  closeBtn.addEventListener('click', () => {
+    engDrawerUserSet = true;
+    engDrawerOpen = false;
+    renderEngagement();
+  });
+  head.append(titleWrap, closeBtn);
+  engDrawer.append(head);
+
+  if (eng.scope && eng.scope.length) {
+    const chips = el('div', 'eng-chips');
+    for (const s of eng.scope) chips.append(el('span', 'eng-chip', s));
+    engDrawer.append(chips);
+  }
+
+  const kpis = el('div', 'eng-kpis');
+  for (const [label, val] of [
+    ['Objectives', (c.doneObjectives || 0) + '/' + (c.objectives || 0)],
+    ['Findings', (c.verifiedFindings || 0) + 'V / ' + (c.findings || 0)],
+    ['Access', (c.liveAccess || 0) + ' live'],
+    ['Assets', String(c.assets || 0)],
+    ['Edges', (c.openEdges || 0) + ' open'],
+    ['C2', (c.aliveC2 || 0) + ' alive'],
+  ]) {
+    const box = el('div', 'eng-kpi');
+    box.append(el('span', 'eng-kpi-l', label), el('span', 'eng-kpi-v', val));
+    kpis.append(box);
+  }
+  engDrawer.append(kpis);
+
+  function addSection(heading, items, renderItem) {
+    const sec = el('div', 'eng-sec');
+    sec.append(el('h3', '', heading));
+    if (!items || !items.length) {
+      sec.append(el('div', 'eng-empty', '暂无记录'));
+    } else {
+      const ul = el('ul', 'eng-list');
+      for (const item of items) ul.append(renderItem(item));
+      sec.append(ul);
+    }
+    engDrawer.append(sec);
+  }
+
+  addSection('Objectives', eng.objectives, (o) => {
+    const li = el('li', 'eng-item');
+    const top = el('div', 'eng-item-top');
+    top.append(el('span', '', o.name), el('span', 'eng-badge b-' + (o.status || 'active'), o.status || 'pending'));
+    li.append(top);
+    const sub = [o.id, o.kind, o.target_asset ? 'target=' + o.target_asset : null].filter(Boolean).join(' · ');
+    if (sub) li.append(el('div', 'eng-item-sub', sub));
+    return li;
+  });
+
+  addSection('Findings', eng.findings, (f) => {
+    const li = el('li', 'eng-item');
+    const top = el('div', 'eng-item-top');
+    top.append(el('span', '', f.title), el('span', 'eng-badge b-' + (f.severity || 'info'), f.severity || 'info'));
+    li.append(top);
+    const sub = [f.id, f.status, f.surface, f.asset].filter(Boolean).join(' · ');
+    li.append(el('div', 'eng-item-sub', sub));
+    return li;
+  });
+
+  addSection('Attack Paths (Edges)', eng.edges, (e) => {
+    const li = el('li', 'eng-item');
+    const top = el('div', 'eng-item-top');
+    top.append(
+      el('span', '', e.from + ' ─[' + e.method + ']→ ' + e.to),
+      el('span', 'eng-badge b-' + (e.status || 'open'), e.status || 'open'),
+    );
+    li.append(top);
+    const sub = [
+      e.id,
+      e.via_access ? 'access=' + e.via_access : null,
+      e.via_credential ? 'cred=' + e.via_credential : null,
+      e.pivot ? 'pivot=' + e.pivot : null,
+    ].filter(Boolean).join(' · ');
+    if (sub) li.append(el('div', 'eng-item-sub', sub));
+    return li;
+  });
+
+  addSection('Assets', eng.assets, (a) => {
+    const li = el('li', 'eng-item');
+    const top = el('div', 'eng-item-top');
+    top.append(el('span', '', a.name + (a.address ? ' (' + a.address + ')' : '')), el('span', 'eng-badge b-low', a.role || a.os || 'host'));
+    li.append(top);
+    const sub = [a.id, a.os, a.domain ? 'domain=' + a.domain : null, a.network ? 'net=' + a.network : null].filter(Boolean).join(' · ');
+    if (sub) li.append(el('div', 'eng-item-sub', sub));
+    return li;
+  });
+
+  addSection('Access & C2', [...(eng.access || []).map((a) => ({ _t: 'access', ...a })), ...(eng.c2 || []).map((x) => ({ _t: 'c2', ...x }))], (r) => {
+    const li = el('li', 'eng-item');
+    const top = el('div', 'eng-item-top');
+    if (r._t === 'c2') {
+      top.append(el('span', '', r.provider + ' · client=' + r.client_id + ' @ ' + r.asset), el('span', 'eng-badge ' + (r.alive === false ? 'b-dead' : 'b-alive'), r.alive === false ? 'dead' : 'c2 alive'));
+      li.append(top);
+      if (r.access_id) li.append(el('div', 'eng-item-sub', r.id + ' · access=' + r.access_id));
+    } else {
+      top.append(el('span', '', r.asset + ' · ' + r.kind + ' (' + (r.privilege || 'unknown') + ')'), el('span', 'eng-badge ' + (r.alive === false ? 'b-dead' : 'b-alive'), r.alive === false ? 'dead' : 'live'));
+      li.append(top);
+      li.append(el('div', 'eng-item-sub', r.id + (r.source_finding ? ' · from ' + r.source_finding : '')));
+    }
+    return li;
+  });
+
+  addSection('Credentials (Ref Only)', eng.credentials, (cr) => {
+    const li = el('li', 'eng-item');
+    const top = el('div', 'eng-item-top');
+    top.append(el('span', '', cr.principal), el('span', 'eng-badge b-medium', cr.kind || 'cred'));
+    li.append(top);
+    li.append(el('div', 'eng-item-sub', cr.id + ' · ' + (cr.privilege || 'unknown') + ' · ref=' + cr.material_ref));
+    return li;
+  });
+}
+
+engToggle.addEventListener('click', () => {
+  engDrawerUserSet = true;
+  engDrawerOpen = !engDrawerOpen;
+  renderEngagement();
+});
 
 async function fetchBoardNow() {
   try {
@@ -709,8 +921,10 @@ export const boardHtml = `<!doctype html>
     <div id="controls" role="group" aria-label="星轨控制">
       <button id="pause" type="button">PAUSE</button>
       <button id="reset" type="button">RESET</button>
+      <button id="eng-toggle" type="button" hidden>GRAPH</button>
     </div>
     <section id="panel" aria-label="任务详情" hidden></section>
+    <aside id="eng-drawer" aria-label="实网攻击图谱" hidden></aside>
   </main>
   <script>${clientScript}</script>
 </body>

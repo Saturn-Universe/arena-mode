@@ -5,3 +5,5 @@
 *.json text eol=lf
 .gitattributes text eol=lf
 .gitignore     text eol=lf
+docker/**      text eol=lf
+assets/**/*.py text eol=lf

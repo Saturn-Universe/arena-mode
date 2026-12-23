@@ -6,184 +6,134 @@
   </picture>
 </p>
 
-# Saturn CTF Mode Bundle (`ctf-mode`)
+# Saturn Arena Mode 0.1.0
 
-独立的 Saturn **Mode Bundle v1**（`ctf@1`，v0.4.0），适配 Saturn `>= 0.1.4-dev.3`（推荐 `>= 0.1.4-dev.5`）。内置多题并行编排、角色级工具硬隔离、动态止损与断点续派、实时 WebUI 看板、CTFd / GZCTF / CTF Plus 平台联动、分题证据账本、容器内结构化 **GDB 动调工具与 Stdio MCP Server**（默认 `auto_patch_libc`）、极简内核 Pwn 工作流（`kenv.py`），以及与 `knowledge-wiki` 的全自动跨 Mode 自我强化闭环。
+面向安全竞赛、靶场评估与综合攻防的通用编排 Mode。协调器负责拆解题目、调度隔离容器 Worker 并维护看板与证据账本，平台接入则通过可插拔适配器完成，打完一场删掉比赛目录即可。
 
-## 目录结构
+> **指令**　扫描当前目录，把所有题目并行派下去；有动态容器的先做离线分析，验到 Flag 后先让我确认再提交。
+>
+> **状态**　`arena_scan_workspace` 已登记 6 道题并打开实时看板；每个 Worker 在独立 Docker 容器内执行，已验证事实实时写入分题账本。
+>
+> **看板**　输入 `/arena-status` 查看当前进度、已验证发现与目标达成情况。
+
+下面用本地目录走一遍基础流程。需要接入一次性比赛平台？直接跳到[接入新比赛平台](#接入新比赛平台赛完即删)。
+
+## 从一个比赛目录开始
+
+### 1. 安装
+
+在系统终端运行一次。需要 [Saturn](https://github.com/Saturn-Universe/Saturn)（`>= 0.1.5-dev.5`）、Docker 以及一个已连接的模型。
+
+```bash
+saturn mode install https://github.com/Saturn-Universe/arena-mode
+```
+
+并构建默认离线分析沙箱镜像（如需工控 / PCAP 取证工具，再叠加 `docker/ics`）：
+
+```bash
+docker build -t polaris/saturn-sandbox-re:latest docker/reverse
+```
+
+### 2. 准备目录
+
+新建一个比赛工作区，把本地题目或附件按题分目录放好（支持嵌套分类目录，如 `Pwn/baby/`、`Web/login/`）。
 
 ```text
-ctf-mode/
-├── mode.toml                   # Mode Bundle v1 清单 ([bundle] + [modes."ctf@1"])
-├── prompts/
-│   ├── instructions.md         # 全局 CTF 与 Wiki 脱敏纪律
-│   ├── main.md                 # Coordinator 策略（动态干预决策树 + Wiki 闭环编排）
-│   └── worker.md               # Depth-1/Depth-2 Worker 执行纪律（强制 GDB-MCP 调试与按需检索）
-├── skills/
-│   └── gdb-mcp-debugging/      # 专用 GDB-MCP 调试规范 Skill（含 4 份按需加载的参考手册）
-├── plugin/
-│   ├── package.json            # saturn-plugin-ctf v0.4.0 (AGPL-3.0-only，含 bin: ctf-gdb-mcp)
-│   ├── index.mjs               # CTF 插件入口（含 ctf_export_writeup、ctf_kernel_bootstrap 与 7 个 gdb_* 工具）
-│   └── src/
-│       ├── gdb/                # 容器内 GDB Python API 桥接引擎（bridge.py / auto_patch_libc / mcp.mjs）
-│       └── ...                 # 看板、账本、平台适配、WebUI 与 writeup 脱敏导出
-├── assets/
-│   ├── kernel/kenv.py          # 极简内核 Pwn 辅助脚本（解包/调试/打包/GDB/分块上传）
-│   ├── ctf-wiki-schema.md      # CTF 领域 Knowledge Wiki SCHEMA 模板
-│   └── vuln-wiki-schema.md     # CVE + CTF 通用漏洞安全知识库 SCHEMA（ctf-wiki-schema 严格超集）
-├── scripts/
-│   └── prepare-wiki-corpus.mjs # 多源 CVE/PoC 与 CTF/WP 语料清洗、脱敏与并行分片脚本
-└── test/
-    ├── ctf-plugin.test.mjs     # 插件单测（含 ctf_export_writeup 脱敏、ctf_kernel_bootstrap 与生命周期）
-    ├── gdb-mcp.test.mjs        # 内置 GDB 工具角色隔离、Stdio MCP 协议与 Docker /tmp noexec 端到端测试
-    ├── mode-config.test.mjs    # Mode Bundle v1、工具隔离与 schema 校验
-    └── wiki-corpus.test.mjs    # 通用漏洞 Wiki Schema 与语料预处理脚本端到端测试
+my-event/
+├── Pwn/
+│   └── baby/
+│       └── chall
+└── Web/
+    └── login/
+        └── README.md
 ```
 
-## 核心特性
+### 3. 启动并开始调度
 
-1. **角色级工具硬隔离**：
-   - 全局禁用 `run_readonly_command`、`run_process`。
-   - `main`（Coordinator）物理封禁 `shell`、`write_file`、`edit_file`、`apply_patch`、`run_process`、`start_process`、`write_process`、`stop_process`、`sandbox_target_*`、`gdb_*`，专注选题调度、止损、交 flag 与驱动 Wiki 沉淀。
-   - `worker` 封禁 `ctf_platform_connect`、`ctf_platform_sync`、`ctf_board_init`、`ctf_board_register`、`ctf_scan_workspace`、`ctf_export_writeup`，专注单题攻防、结构化动调与账本记录。
-2. **内置结构化 GDB 动调与 Stdio MCP Server**：
-   - 为 Worker 提供 7 个专用动调工具：`gdb_snapshot`（一键快照）、`gdb_open`、`gdb_break`、`gdb_exec`、`gdb_inspect`、`gdb_eval`、`gdb_close`，按 `saturn.run` + `saturn.member` 自动路由到对应 Worker 的 Docker 沙箱内部执行，并在 Worker 结束时自动回收。
-   - 默认内置 **`auto_patch_libc = true`**：自动识别题目自带 `libc.so.6` 并拉取/缓存对应 `ld.so` + `patchelf` 到可执行的 `/workspace/.saturn-gdb-cache/`（适配容器 `/tmp noexec`，并已加入 `snapshot_exclude` 避免触发 8 MiB 快照上限）。
-   - 支持 `pie+0x...`/`libc+0x...`/裸符号断点，以及 `regs`/`vmmap`/`disasm`/`stack`/`fmt_args`（自动标注 x86-64 `printf` 参数位与栈指针链）/`telescope`/`memory`/`heap` 结构化视图。
-   - 同套内核亦可通过 `node plugin/src/gdb/mcp.mjs` 作为零依赖独立 Stdio MCP Server 使用。
-   - 配套专用工具 Skill `skills/gdb-mcp-debugging/`（不遮蔽用户自定义领域 Skill），规范 5 步调试闭环、会话回收与 `stack-and-fmt` / `heap-debugging` / `attach-and-core` / `kernel-remote` 四类按需参考手册。
-3. **动态干预与止损**：
-   - `team_steer_member` 针对连续卡点、偏离方向或跨题线索定向纠偏；
-   - `team_stop_member` 及时释放低效/无解槽位并立刻回收远程靶机（`ctf_platform_instance(action="stop")`），保留账本进度后按需重派或补位新题。
-4. **运行时调优、传输退避与推理分层**：
-   - `main_effort = "medium"`、`worker_effort = "medium"`（需要更深度推理时可在用户 `config.toml` 按需覆写为 `"high"`）；
-   - `model_timeout_ms = 600000`、`tool_timeout_ms = 1800000`、`shell_timeout_ms = 300000`、`max_parallel_tools = 4`；
-   - `retry`（10 次模型退避 / 3 次工具调用 + `tool_outcome_policy = "agent_first"` + `base_delay_ms = 3000` / `max_delay_ms = 30000` + `transport_base_delay_ms = 2000` / `transport_max_delay_ms = 30000` 传输级退避）与 `compaction`（`threshold_ratio = 0.72`）；
-   - `remote_write = false`（远程网关协同默认只读，按需在服务端 `config.toml` 显式放开）。
-
-## 校验与安装
-
-确保已安装 Saturn `>= 0.1.4-dev.3`（推荐 `>= 0.1.4-dev.5`）：
+在 `my-event/` 目录打开终端，启动 `arena@1`。
 
 ```bash
-# 方式 A：直接从 GitHub 安装（Saturn >= 0.1.2-dev.15）
-saturn mode install https://github.com/Saturn-Universe/ctf-mode
+saturn --mode arena@1
+```
 
-# 方式 B：本地开发目录校验并安装到 $SATURN_HOME/modes/ctf-mode
+进入 Saturn 后，发送这条消息：
+
+> 扫描当前工作区并初始化看板，把看板地址告诉我。按题并行派 Worker 在独立容器内解题；拿到候选答案后先向我确认再提交。
+
+等 Saturn 给出本地看板地址。你可以在浏览器里实时看到每题状态与攻击图谱，也可以随时在终端输入 `/arena-status` 查看摘要。
+
+### 4. 连接标准平台（可选）
+
+如果比赛使用 **CTFd**、**GZCTF** 或 **CTF Plus**，把平台地址和登录凭据交给主会话即可：
+
+> 连接 GZCTF 平台 `https://ctf.example/`（`gameId=1`），同步题目列表并下载附件，先不要自动提交答案。
+
+`arena_platform_connect` 会返回当前平台的能力声明（`capabilities`），后续只调用该平台实际支持的接口。
+
+## 日常使用
+
+| 我想做什么 | 在 Saturn 里输入 | 接着告诉它 |
+| --- | --- | --- |
+| 跑本地 CTF / 二进制 / 逆向题 | `/mode arena@1` | 扫描当前目录并开看板，按题派 Worker 解题。 |
+| 跑授权靶场 / 多层内网评估 | `/mode arena@1` | 按我给出的 `scope` 初始化账本和目标，分波次推进。 |
+| 查看当前进度与已验证发现 | `/arena-status` | 零模型开销直接读取本地看板、控制权与目标状态。 |
+| 浏览或整理历史会话 | `/arena-archive` | 选择历史会话 ID 后再让主会话导出脱敏 Writeup。 |
+| 沉淀可复用技巧到知识库 | `/mode arena@1` | 对已解出题目调用 `arena_export_writeup` 导出脱敏素材。 |
+
+平时记住 **`arena@1`** 这一个入口就够了。`main` 只负责分流、派单、账本审核与提交，所有执行工具、靶机操作与 `gdb_*` 调试都隔离在 Worker 容器里。
+
+## 接入新比赛平台（赛完即删）
+
+Arena Mode 不在主仓库堆放一次性赛事适配器。遇到非标准平台时，只需把配置文件或单文件适配器放在**当前比赛工作区**里：
+
+| 层级 | 文件位置 | 适用场景 | 生命周期 |
+| --- | --- | --- | --- |
+| **内置标准平台** | 插件自带 `ctfd` / `gzctf` / `ctfplus` | 常见开源或标准赛事平台 | 长期保留 |
+| **声明式 JSON** | `.saturn/platform.json` | 多数带 Cookie / Token 的 REST 平台 | 随比赛目录删除 |
+| **单文件 `.mjs`** | `.saturn/adapters/<race>.mjs` | 需要加密登录、签名或自定义解析的平台 | 随比赛目录删除 |
+
+### 10 分钟接入三步走
+
+1. 复制模板到比赛目录（不要修改 `arena-mode` 主仓库）：
+   - 简单 REST 平台：复制 `templates/platform-generic.example.json` 为 `.saturn/platform.json`
+   - 复杂平台：复制 `templates/adapter-template.mjs` 为 `.saturn/adapters/<race>.mjs`
+   - 也可以在 Saturn 里直接让 Agent 按内置 `platform-adapt` Skill 根据只读接口样例生成。
+2. 用内置离线脚本校验契约（检查 `capabilities`、`connect`、`list`、四态提交分类与凭据脱敏）：
+   ```bash
+   node scripts/test-adapter.mjs .saturn/platform.json --generic
+   ```
+3. 在 Saturn 里用 `platform: "generic"`（传 `configPath`）或 `platform: "custom"`（传 `adapterPath`）连接。
+
+> [!NOTE]
+> 自定义 `.mjs` 适配器只允许 `main` 角色加载，路径必须位于 `<workspace>/.saturn/adapters/` 或 `~/.saturn/adapters/` 内，重连时会校验文件 SHA-256，防止赛中被悄悄篡改。
+
+<details>
+<summary>遇到问题？常见问题排查</summary>
+
+- **找不到 `/arena-status` 或 `/arena-archive`**：请在支持插件命令的 Saturn（`>= 0.1.5-dev.5`）本地全屏终端空闲主会话中使用。
+- **异步容器团队提示 `SANDBOX_CONFIG_INVALID`（缺 `workSubpath`）**：所有 Worker 必须绑定已注册的非空 `workSubpath`；先运行 `arena_scan_workspace`、`arena_platform_sync` 或 `arena_board_register`。
+- **多人并发触发靶标限速 / 封出口 IP**：共享 NAT 出口下请限制并发并避免多个 Worker 同时全端口高速扫描。
+- **人工提供的 Flag 如何区分**：调用 `arena_platform_submit` 时传入 `source: "human"`，看板会单独记录 `flagSource`，避免误归功给 Worker。
+
+</details>
+
+<details>
+<summary>从源码安装、工控镜像与进阶参考</summary>
+
+在仓库根目录运行：
+
+```bash
 saturn mode check .
-saturn mode install .
-
-# 如已存在旧版本，使用 --force 覆盖安装
 saturn mode install . --force
-
-# 启动 CTF Mode
-saturn --mode ctf@1
+node --test test/*.test.mjs
 ```
 
-> **运行固件 / Pwn / 逆向题环境建议**：`ctf@1` 默认要求 Docker 隔离沙箱（`saturn-sandbox` 提供 `file`、`strings`、`hexdump`、`binwalk`、`unsquashfs`、`readelf`、`objdump`、`qemu-*` 等 Linux 工具链）。若在无 Docker 的宿主机（如 Windows）降级执行，将缺少上述 Linux 工具链；处理嵌入式固件或 ELF 类题目时，建议在 **Docker 沙箱或具备常规分析工具链的 Linux 环境（如 Docker 容器、Linux 主机/虚拟机等）** 中运行。
-
-## 可选配置覆写（`$SATURN_HOME/config.toml`）
-
-可在用户级 `$SATURN_HOME/config.toml` 中按需覆写插件、并发规模或远程协同参数（Saturn `>= 0.1.3-dev.1` 已取消团队并发与容器数固定上限，扩大并发时请保持 `max_active_depth1`、`max_active_challenges`、`max_concurrent_containers` 同步调大）：
-
-```toml
-[modes."ctf@1"]
-# 战队远程协同需要允许远程成员 /steer 或审批时再显式开启
-remote_write = false
-
-[modes."ctf@1".team]
-default_concurrency = 3
-max_concurrency = 5
-max_active_depth1 = 3
-
-[modes."ctf@1".sandbox]
-max_concurrent_containers = 8
-snapshot_exclude = [".saturn-gdb-cache", "debs", "glibc223", "libcdir", "env", "run", "__pycache__"]
-
-[modes."ctf@1".plugins.ctf.config]
-max_active_challenges = 3
-max_helpers_per_challenge = 2
-board_port = 0
-auto_submit = false
-max_remote_instances = 1
-instance_cooldown_ms = 30000
-auto_stop_on_solve = true
-wiki_raw_dir = ".saturn-wiki/raw/ctf"
-gdb_auto_patch_libc = true
-gdb_timeout_ms = 15000
-gdb_max_sessions_per_worker = 3
-```
-
-### 跨工作区导入 Knowledge Wiki
-
-**先确认来源会话。** 新会话重新扫描目录只会登记当前文件。要整理以前的记录，可以让主代理用 `ctf_board_status` 的 `archiveOffset: 0` 查看同一工作区的历史会话统计，按返回的 `nextOffset` 翻页。选定会话后，让它把该 ID 作为 `sourceSessionId` 传给 `ctf_export_writeup`。历史导出默认不覆盖同名文件，缺少有效账本或正文时会停止。
-
-导出的 Markdown 来自摘要和账本。附件路径只表示曾经登记过，原文件不会随报告一起备份。需要长期保留的文件请在沙箱到期前单独保存。
-
-在 Saturn v0.1.5-dev.5 及以上版本，可在 `[modes."ctf@1".plugins.ctf.config]` 下设置 `share_wiki_artifacts = true`。默认关闭。开启后，导出工具会向同一 Saturn 用户目录下的 Knowledge Wiki 提供一份临时脱敏 Markdown，返回 `wikiArtifact`。在目标工作区把这个 ID 交给 `wiki-build` 的 `wiki_import_artifact` 即可。有效期为七个完整日后到下一个 UTC 零点。原有的本地 `wikiImport` 仍然有效。
-
-## 搭配 `knowledge-wiki` 全自动自我强化
-
-当环境中同时安装了 `knowledge-wiki`（`wiki-query@1`、`wiki-build@1`、`wiki-verify@1`、`wiki-dream@1`）时，`ctf@1` 会自动运行零人工介入的知识闭环（未安装时自动跳过，不影响纯 CTF 运行）：
-
-1. **赛中按需检索**：Coordinator 或 Depth-1 Worker 遇到陌生组件/协议或首轮卡点时，通过 `spawn_team` 派发只读成员（`modeRef: "wiki-query@1"`，不占 Docker 槽位）检索历史手法与工具坑点。
-2. **自动脱敏导出与双阶段审核入库**：题目 `solved`（或沉淀高价值排障结论的 `blocked`）后，Coordinator 自动调用 `ctf_export_writeup` 将已验证事实、已证伪假设与方法论摘要脱敏写入 `<wiki_raw_dir>/<event>/<challenge>.md`；导出只确认本地写入（`wikiStatus: local_only`）。将 `wikiImport` 原样传给 Build Worker 调用 `wiki_import_raw`，成功后使用返回的 `source_ref` 溯源。如自定义 `wiki_raw_dir`，请同步设置 Build 插件的 `workspaceImportDir`。随后派发 Extractor（`modeRef: "wiki-build@1"`，首次自动传入本包 `assets/ctf-wiki-schema.md` 调用 `wiki_init`）提炼到 `staging/`，再派独立 Verifier（`modeRef: "wiki-verify@1"`）溯源核验后正式发布。
-3. **自动整理进化（Dream）**：每累积发布 3–5 题或赛后收尾时，Coordinator 自动派发 Dreamer（`modeRef: "wiki-dream@1"`）检查 `wiki_dream_status` 并按阈值自动执行纠偏、修链、合并重复页、归档与提交。
-
-### 推荐的 `knowledge-wiki` `redactPatterns` 双重防线配置
-
-`ctf_export_writeup` 已在导出阶段对常见 `flag{...}` / `CTF{...}` / 自定义大写花括号 flag、JWT/Bearer/API Token、PEM 私钥和 `ip:port` 执行确定性脱敏。建议在 `$SATURN_HOME/config.toml` 中为 `wiki-build@1`、`wiki-verify@1`、`wiki-dream@1` 同步配置领域 `redactPatterns` 作为第二道防线（例如匹配比赛自定义 flag 前缀或内部临时域名）：
-
-```toml
-[modes."wiki-build@1".plugins."knowledge-wiki".config]
-redactPatterns = [
-  '(?i:\b(?:flag|ctf|[a-z0-9]{1,12}ctf|datacon|saturn)\{[^{}\r\n]{1,256}\})',
-  '''\b[A-Z][A-Z0-9_-]{1,23}\{[^\s{};"'<>]{4,160}\}''',
-  '\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}:\d{1,5}\b',
-]
-
-[modes."wiki-verify@1".plugins."knowledge-wiki".config]
-redactPatterns = [
-  '(?i:\b(?:flag|ctf|[a-z0-9]{1,12}ctf|datacon|saturn)\{[^{}\r\n]{1,256}\})',
-  '''\b[A-Z][A-Z0-9_-]{1,23}\{[^\s{};"'<>]{4,160}\}''',
-  '\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}:\d{1,5}\b',
-]
-
-[modes."wiki-dream@1".plugins."knowledge-wiki".config]
-redactPatterns = [
-  '(?i:\b(?:flag|ctf|[a-z0-9]{1,12}ctf|datacon|saturn)\{[^{}\r\n]{1,256}\})',
-  '''\b[A-Z][A-Z0-9_-]{1,23}\{[^\s{};"'<>]{4,160}\}''',
-  '\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}:\d{1,5}\b',
-]
-```
-
-## 离线批量预建漏洞安全知识库（CVE + CTF）
-
-如需预先将 Vulhub、Nuclei Templates、Google Security Research、ExploitDB 或历年 CTF+WP 仓库导入共享的知识库（同时服务 `ctf@1` 与后续漏洞/渗透/审计 Mode），可使用本仓库提供的通用安全 Schema [assets/vuln-wiki-schema.md](assets/vuln-wiki-schema.md)（严格兼容 `ctf-wiki-schema.md`）与语料清洗分片脚本 [scripts/prepare-wiki-corpus.mjs](scripts/prepare-wiki-corpus.mjs)：
+如需工控 / PCAP 取证工具层，在基础镜像上构建叠加镜像并在 `mode.toml` 中切换 `image`：
 
 ```bash
-# 1. 清洗、脱敏并按实体生成并行批次映射（默认写入 .saturn-wiki/raw/ 与 .saturn-wiki/_intake/）
-node scripts/prepare-wiki-corpus.mjs \
-  --source /path/to/vulhub:vulhub:primary \
-  --source /path/to/nuclei-templates/http/cves:nuclei:primary \
-  --source /path/to/google-ctf:ctf:primary \
-  --since 2023 \
-  --out ./.saturn-wiki
-
-# 2. 用通用漏洞安全 Schema 初始化 Knowledge Wiki
-node "${SATURN_HOME:-$HOME/.saturn}/modes/knowledge-wiki/plugin/index.mjs" wiki_init \
-  '{"schemaTemplatePath":"./assets/vuln-wiki-schema.md","initGit":true}'
-
-# 3. 启动 wiki-build@1 并让 Coordinator 读取 .saturn-wiki/_intake/batches-input.json 发起多路并行建库
-saturn --mode wiki-build@1
+docker build -t polaris/saturn-sandbox-ics:latest docker/ics
 ```
 
-## 本地测试
+[进阶参考](REFERENCE.md) 包含工具清单、适配器 Contract v1 说明、沙箱配置项、内置工具链（GDB-MCP / `kenv.py`）、本地扩展 Skill 安装与 Knowledge Wiki 联动说明。
 
-需要 Node.js `>= 26.0.0`（与 Saturn 宿主运行环境一致），无需安装额外 npm 依赖：
-
-```bash
-node --test test/ctf-plugin.test.mjs test/mode-config.test.mjs test/wiki-corpus.test.mjs
-```
-
-已安装全局 `saturn` CLI（`>= 0.1.3-dev.2`）或设置 `SATURN_ROOT=/path/to/Saturn` 时，测试会自动联动运行 `saturn mode check` 离线校验。
+</details>

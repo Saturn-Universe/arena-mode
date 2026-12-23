@@ -94,7 +94,7 @@ const KNOWN_CATEGORY_NAMES = new Set([
   'net',
   'awd',
   'awdp',
-  'realworld',
+  'arena',
   'real-world',
   'warmup',
   'welcome',
@@ -532,7 +532,7 @@ export async function listWorkspaceRootFiles(root) {
     .sort((a, b) => a.localeCompare(b));
 }
 
-export async function scanWorkspace(root, extraUserRoot) {
+export async function scanWorkspace(root, extraUserRoot, options = {}) {
   const items = [];
   const seenIds = new Set();
   const seenSubpaths = new Set();
@@ -541,6 +541,7 @@ export async function scanWorkspace(root, extraUserRoot) {
     const workSubpath = segments.join('/');
     if (seenSubpaths.has(workSubpath)) return;
     const { directFiles, allFiles } = await collectFilesRecursive(directory);
+    if (options.skipEmpty && allFiles.length === 0) return;
     const descriptionFile = descriptionNames.find((name) => directFiles.includes(name));
     const attachments = allFiles.filter((file) => file !== descriptionFile);
     const attachmentHashes = {};
@@ -661,7 +662,7 @@ export async function createBoard(workspaceRoot, settings, redact, options = {})
     }
   }
   // Create state on first use so starting a Host does not write plugin files.
-  const parts = ['.saturn', 'plugins', 'ctf'];
+  const parts = ['.saturn', 'plugins', 'arena'];
   const stateDirectoryPath = customStateDir ?? path.join(root, ...parts);
   const assetsRoot = customAssetsRoot ?? root;
   const assetsAnchor = customAssetsRoot && isInside(root, customAssetsRoot) ? root : stateAnchor;

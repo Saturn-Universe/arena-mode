@@ -51,4 +51,4 @@ What `fmt_args` gives you directly (and is **auto-included** whenever `$pc` is s
 ### Best Practices
 - Always pass a distinctive `stdin` marker (e.g. `0x4141414141414141`) so you can confirm the exact argument index without guessing.
 - If the target reads binary bytes (e.g., embedded target addresses), pass them with `stdin_hex` or `stdin_b64` instead of `stdin`.
-- Record verified `arg` indices, `pie`/`libc` offsets, and `effective_binary` via `ctf_record_fact` immediately.
+- Record verified `arg` indices, `pie`/`libc` offsets, and `effective_binary` via `arena_record_fact` immediately.

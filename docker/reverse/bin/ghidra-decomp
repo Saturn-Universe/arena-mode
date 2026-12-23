@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# ghidra-decomp: one-shot Ghidra headless decompilation with a cached analysis project.
+#
+#   ghidra-decomp <binary>                     decompile ALL functions -> prints output file path (grep it)
+#   ghidra-decomp <binary> main 0x1189 FUN_x   decompile selected functions -> printed to stdout
+#   ghidra-decomp --list <binary>              list functions: entry<TAB>size<TAB>name
+#
+# The first call imports + auto-analyzes (can take minutes on big binaries); later calls reuse the
+# cached project and are fast. Cache: $GHIDRA_CACHE (default /workspace/.saturn-re/ghidra).
+# Addresses may be Ghidra addresses or PIE offsets as shown by r2/objdump (0x1189).
+set -euo pipefail
+
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+[[ $# -ge 1 ]] || usage 1
+[[ "$1" == "-h" || "$1" == "--help" ]] && usage 0
+
+LIST=0
+if [[ "$1" == "--list" ]]; then LIST=1; shift; fi
+[[ $# -ge 1 ]] || usage 1
+BIN="$(readlink -f "$1")"; shift
+[[ -f "$BIN" ]] || { echo "ghidra-decomp: no such file: $BIN" >&2; exit 2; }
+
+GHIDRA_HOME="${GHIDRA_HOME:-/opt/ghidra}"
+if [[ ! -x "$GHIDRA_HOME/support/analyzeHeadless" ]]; then
+  echo "ghidra-decomp: Ghidra is not installed in this image. Use r2 instead:" >&2
+  echo "  r2 -q -e scr.color=0 -c 'aaa; afl' $BIN            # list functions" >&2
+  echo "  r2 -q -e scr.color=0 -c 'aaa; pdc @ main' $BIN     # pseudo-C of a function (or pdf for disassembly)" >&2
+  echo "  or angr in /opt/saturn-sec-venv (proj.analyses.Decompiler)" >&2
+  exit 4
+fi
+SCRIPTS="${GHIDRA_SCRIPTS:-/opt/re-tools/ghidra_scripts}"
+CACHE="${GHIDRA_CACHE:-/workspace/.saturn-re/ghidra}"
+NAME="$(basename "$BIN")"
+SHA="$(sha256sum "$BIN" | cut -c1-16)"
+PROJ_DIR="$CACHE/$SHA"
+LOG="$PROJ_DIR/headless.log"
+mkdir -p "$PROJ_DIR"
+
+if [[ $LIST -eq 1 ]]; then
+  OUT="$PROJ_DIR/$NAME.functions.tsv"; SCRIPT_ARGS=("$OUT" --list)
+elif [[ $# -eq 0 ]]; then
+  OUT="$PROJ_DIR/$NAME.all.c"; SCRIPT_ARGS=("$OUT")
+else
+  OUT="$PROJ_DIR/$NAME.sel.$(printf '%s ' "$@" | sha256sum | cut -c1-8).c"; SCRIPT_ARGS=("$OUT" "$@")
+fi
+
+COMMON=(-scriptPath "$SCRIPTS" -postScript DecompileExport.java "${SCRIPT_ARGS[@]}"
+        -max-cpu "${GHIDRA_MAX_CPU:-2}" -log "$LOG")
+
+if [[ -f "$PROJ_DIR/proj.gpr" ]]; then
+  "$GHIDRA_HOME/support/analyzeHeadless" "$PROJ_DIR" proj -process "$NAME" -noanalysis -readOnly \
+    "${COMMON[@]}" >"$PROJ_DIR/last-run.txt" 2>&1 || true
+else
+  echo "[ghidra-decomp] first run: importing + analyzing $NAME (cached afterwards) ..." >&2
+  "$GHIDRA_HOME/support/analyzeHeadless" "$PROJ_DIR" proj -import "$BIN" \
+    -analysisTimeoutPerFile "${GHIDRA_ANALYSIS_TIMEOUT:-900}" "${COMMON[@]}" >"$PROJ_DIR/last-run.txt" 2>&1 || true
+fi
+
+if ! grep -q 'POLARIS_EXPORT' "$PROJ_DIR/last-run.txt"; then
+  echo "ghidra-decomp: failed, tail of $PROJ_DIR/last-run.txt:" >&2
+  grep -E 'ERROR|Exception|error' "$PROJ_DIR/last-run.txt" | tail -15 >&2 || tail -25 "$PROJ_DIR/last-run.txt" >&2
+  # A half-imported project would break the next call: drop it.
+  [[ -f "$PROJ_DIR/proj.gpr" ]] && ! grep -q 'Import succeeded\|REPORT: Analysis succeeded\|POLARIS_EXPORT' "$PROJ_DIR/last-run.txt" \
+    && rm -rf "$PROJ_DIR"/proj.gpr "$PROJ_DIR"/proj.rep
+  exit 3
+fi
+grep 'POLARIS_EXPORT' "$PROJ_DIR/last-run.txt" | tail -1 | sed 's/.*POLARIS_EXPORT/[ghidra-decomp]/' >&2
+
+if [[ $LIST -eq 1 || $# -gt 0 ]]; then
+  cat "$OUT"
+else
+  n=$(grep -c '^// ===== ' "$OUT" || true)
+  echo "$OUT"
+  echo "[ghidra-decomp] $n functions, $(wc -c <"$OUT") bytes. Search it with: grep -n -A40 'FUNCNAME' $OUT" >&2
+fi

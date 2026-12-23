@@ -536,33 +536,36 @@ def parse_run_script(run_script: Path | None) -> dict[str, Any]:
             "oops_panic": False,
         },
         "raw_command": None,
+        "qemu_args": [],
     }
     if not run_script or not run_script.is_file():
         return info
 
     text = run_script.read_text("utf-8", errors="ignore")
     joined = re.sub(r"\\\r?\n", " ", text)
-    qemu_line = None
     for line in joined.splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if stripped.startswith("#") or "qemu-system-" not in stripped:
             continue
-        if "qemu-system-" in stripped:
-            qemu_line = stripped
-            break
-    if not qemu_line:
+        try:
+            tokens = shlex.split(stripped)
+        except ValueError:
+            tokens = stripped.split()
+        for i, tok in enumerate(tokens):
+            if "=" in tok or tok.startswith("-"):
+                continue
+            m_bin = re.fullmatch(r"qemu-system-([a-zA-Z0-9_]+)", Path(tok).name)
+            if m_bin:
+                break
+        else:
+            continue
+        info["raw_command"] = stripped
+        info["qemu_bin"] = m_bin.group(0)
+        info["arch"] = m_bin.group(1)
+        info["qemu_args"] = tokens = tokens[i + 1:]
+        break
+    else:
         return info
-
-    info["raw_command"] = qemu_line
-    m_bin = re.search(r"(qemu-system-([a-zA-Z0-9_]+))", qemu_line)
-    if m_bin:
-        info["qemu_bin"] = m_bin.group(1)
-        info["arch"] = m_bin.group(2)
-
-    try:
-        tokens = shlex.split(qemu_line)
-    except ValueError:
-        tokens = qemu_line.split()
 
     def flag_value(flag: str) -> str | None:
         for i, tok in enumerate(tokens):
@@ -681,13 +684,12 @@ def build_debug_init(
             ):
                 out.extend(debug_banner)
                 inserted_banner = True
-                out.append(f"# [kenv original shell] {line}")
-                out.append(debug_shell)
+                # Keep the original shell line (and its privilege level) untouched.
+                out.append(line)
                 continue
             out.append(line)
         if not inserted_banner:
             out.extend(debug_banner)
-            out.append(debug_shell)
         return "\n".join(out) + "\n"
 
     return (
@@ -721,13 +723,10 @@ def build_debug_start_sh(
 
     extra_args: list[str] = []
     replaced_disk = False
-    if run_info.get("raw_command"):
-        try:
-            tokens = shlex.split(run_info["raw_command"])
-        except ValueError:
-            tokens = []
+    tokens = run_info.get("qemu_args") or []
+    if tokens:
         skip_next = False
-        for i, tok in enumerate(tokens[1:], start=1):
+        for i, tok in enumerate(tokens):
             if skip_next:
                 skip_next = False
                 continue

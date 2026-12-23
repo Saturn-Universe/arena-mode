@@ -1,6 +1,15 @@
 node_modules/
 .saturn/
 .saturn-wiki/
+.saturn-ctf/
+.saturn-pentest/
+.saturn-arena/
 .tmp/
 *.log
 .DS_Store
+/PROJECT_MEMORY.local.md
+# reverse sandbox: large/licensed local inputs (never commit)
+docker/reverse/vendor/*
+!docker/reverse/vendor/.gitkeep
+docker/reverse/ida*/
+__pycache__/

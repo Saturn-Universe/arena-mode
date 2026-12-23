@@ -1,0 +1,71 @@
+{
+  "idPrefix": "myrace",
+  "baseUrl": "https://race.example/",
+  "insecureTls": false,
+  "auth": {
+    "header": "Authorization",
+    "prefix": "Bearer "
+  },
+  "capabilities": {
+    "auth": ["token", "cookie"],
+    "hasContainer": false,
+    "liveState": true,
+    "writeup": false,
+    "websocket": false
+  },
+  "connect": {
+    "method": "GET",
+    "path": "/api/challenges"
+  },
+  "metadata": {
+    "method": "GET",
+    "path": "/api/event",
+    "map": {
+      "title": "data.title",
+      "subtitle": "data.subtitle",
+      "startTime": "data.startTime",
+      "endTime": "data.endTime"
+    }
+  },
+  "list": {
+    "method": "GET",
+    "path": "/api/challenges",
+    "itemsPath": "data.items",
+    "map": {
+      "remoteId": "id",
+      "title": "title",
+      "category": "category",
+      "points": "score",
+      "description": "description",
+      "connectionInfo": "connection",
+      "resources": "files",
+      "resourceUrl": "url",
+      "resourceName": "name"
+    }
+  },
+  "download": {
+    "allowedPathPrefix": "/files/"
+  },
+  "state": {
+    "sections": {
+      "scoreboard": "/api/scoreboard",
+      "notices": "/api/notices"
+    }
+  },
+  "submit": {
+    "method": "POST",
+    "path": "/api/submit",
+    "bodyType": "json",
+    "body": {
+      "challengeId": "{{remoteId}}",
+      "flag": "{{answer}}"
+    },
+    "messagePath": "msg",
+    "classify": {
+      "rateLimit": [{ "status": 429 }, { "path": "code", "equals": "RATE_LIMITED" }],
+      "already": [{ "path": "status", "equals": "already_solved" }, { "textContains": "already" }],
+      "correct": [{ "path": "correct", "equals": true }, { "path": "data.correct", "equals": true }],
+      "wrong": [{ "path": "correct", "equals": false }, { "path": "data.correct", "equals": false }]
+    }
+  }
+}

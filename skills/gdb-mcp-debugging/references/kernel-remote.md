@@ -45,5 +45,5 @@ Notes for `remote` mode:
 - Inspect registers and instructions: `gdb_inspect({ session_id, views: ["regs", "disasm", "stack"], count: 16 })`.
 - Inspect kernel objects/slab chunks: `gdb_inspect({ session_id, views: ["memory"], addr: "$rdi", size: 128 })` or `gdb_eval({ session_id, command: "x/16gx $rdi" })`.
 - Inspect call trace on panic/breakpoint: `gdb_eval({ session_id, command: "bt 16" })`.
-- Persist verified kernel offsets, struct layouts, and device behavior via `ctf_record_fact`.
+- Persist verified kernel offsets, struct layouts, and device behavior via `arena_record_fact`.
 - Always call `gdb_close({ session_id })` before stopping QEMU (`stop_process`).

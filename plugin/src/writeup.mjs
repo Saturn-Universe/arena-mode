@@ -2,7 +2,7 @@ import { lstat, mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { checkFile, fail, safeSegment } from './board.mjs';
 
-export const DEFAULT_WIKI_RAW_DIR = '.saturn-wiki/raw/ctf';
+export const DEFAULT_WIKI_RAW_DIR = '.saturn-wiki/raw/arena';
 
 const FLAG_PATTERNS = [
   /\b(?:[a-z0-9_-]*flag|ctf|[a-z0-9]{1,12}ctf|htb|thm|picoctf|hitcon|ciscn|qwb|xctf|rwctf|dasctf|d3ctf|wdb|datacon|saturn)\{[^{}\r\n]{1,256}\}/giu,
@@ -92,11 +92,11 @@ export function resolveEventSegment(explicitEvent, boardTitle, fallbackDate) {
   }
   const rawTitle = typeof boardTitle === 'string' ? boardTitle.trim() : '';
   const cleaned = rawTitle
-    .replace(/[<>:"/\\|?*\u0000-\u001f]+/gu, '-')
-    .replace(/\s+/gu, '-')
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fff._-]+/gu, '-')
     .replace(/-+/gu, '-')
-    .replace(/^[.\-]+|[.\-]+$/gu, '')
-    .slice(0, 80);
+    .replace(/^[.\-_]+|[.\-_]+$/gu, '')
+    .slice(0, 80)
+    .replace(/[.\-_]+$/gu, '');
   if (cleaned && cleaned.toLowerCase() !== 'saturn') {
     try {
       return safeSegment(cleaned);

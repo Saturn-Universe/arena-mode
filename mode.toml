@@ -1,41 +1,56 @@
 [bundle]
 schema_version = 1
-name = "ctf-mode"
-version = "0.4.0"
-min_saturn_version = "0.1.4-dev.3"
+name = "arena-mode"
+version = "0.1.0"
+min_saturn_version = "0.1.5-dev.5"
 license = "AGPL-3.0-only"
-homepage = "https://github.com/Saturn-Universe/ctf-mode"
-description = "Multi-challenge parallel CTF orchestration bundle with role tool isolation, dynamic stop-loss, and automatic Knowledge Wiki reinforcement."
+homepage = "https://github.com/Saturn-Universe/arena-mode"
+description = "Arena Mode: universal competition & multi-target orchestration bundle with pluggable disposable platform adapters (built-in CTFd/GZCTF/CTF+, declarative generic JSON, hot-pluggable Contract v1 .mjs), attack graph, GDB-MCP, Linux kernel workflow, layered RE/ICS Docker sandboxes, injection guards, local TUI commands, and Knowledge Wiki reinforcement."
 
-[modes."ctf@1"]
-display_name = "多题并行编排模式"
-description = "多题并行解题编排模式（Docker 隔离沙箱、角色级工具硬隔离、动态止损、本地看板进度、分题账本、平台联动与 Knowledge Wiki 自我强化闭环）"
+[[commands]]
+name = "arena-status"
+description = "Inspect Arena session board, findings, access, and objectives"
+plugin = "arena"
+mode = "arena@1"
+scope = "mode"
+
+[[commands]]
+name = "arena-archive"
+description = "Browse historical Arena sessions in this workspace"
+plugin = "arena"
+mode = "arena@1"
+scope = "mode"
+
+[modes."arena@1"]
+display_name = "Arena 通用比赛与综合攻防编排模式"
+description = "融合多题并行编排、二进制 GDB-MCP、Linux 内核调试、离线逆向沙箱、工控取证叠加镜像与可插拔一次性比赛平台适配器的通用编排模式（含范围账本、攻击图谱、注入加固、证据交付与 Knowledge Wiki 闭环）"
 remote_write = false
 
-[modes."ctf@1".prompts]
+[modes."arena@1".prompts]
 instructions_file = "./prompts/instructions.md"
 
-[[modes."ctf@1".prompts.roles.main]]
-id = "ctf:coordinator"
+[[modes."arena@1".prompts.roles.main]]
+id = "arena:coordinator"
 priority = 45
 required = true
 mode = "append"
 text_file = "./prompts/main.md"
 
-[[modes."ctf@1".prompts.roles.worker]]
-id = "ctf:worker"
+[[modes."arena@1".prompts.roles.worker]]
+id = "arena:worker"
 priority = 45
 required = true
 mode = "append"
 text_file = "./prompts/worker.md"
 
-[modes."ctf@1".tools]
+[modes."arena@1".tools]
 workspace_tools = true
+process_manager = true
 builtin_agent_tools = true
 permission_mode = "default"
 denied_tools = ["run_readonly_command", "run_process"]
 
-[modes."ctf@1".tools.roles.main]
+[modes."arena@1".tools.roles.main]
 denied_tools = [
   "shell",
   "write_file",
@@ -57,30 +72,35 @@ denied_tools = [
   "gdb_close",
 ]
 
-[modes."ctf@1".tools.roles.worker]
+[modes."arena@1".tools.roles.worker]
 denied_tools = [
-  "ctf_platform_connect",
-  "ctf_platform_sync",
-  "ctf_board_init",
-  "ctf_board_register",
-  "ctf_scan_workspace",
-  "ctf_export_writeup",
+  "arena_platform_connect",
+  "arena_platform_sync",
+  "arena_platform_state",
+  "arena_platform_writeup",
+  "arena_board_init",
+  "arena_board_register",
+  "arena_board_update",
+  "arena_scan_workspace",
+  "arena_report_export",
+  "arena_export_writeup",
 ]
 
-[modes."ctf@1".reasoning]
+[modes."arena@1".reasoning]
 main_effort = "medium"
 worker_effort = "medium"
 
-[modes."ctf@1".team]
+[modes."arena@1".team]
 async_coordinator = true
-default_concurrency = 3
-max_concurrency = 5
-max_active_depth1 = 3
+async_workers = true
+default_concurrency = 6
+max_concurrency = 16
+max_active_depth1 = 16
 max_depth = 2
 worker_soft_checkpoint_ms = 300000
 coordinator_poll_interval_ms = 240000
 
-[modes."ctf@1".limits]
+[modes."arena@1".limits]
 max_model_attempts = 0
 max_tool_calls = 0
 max_steps = 0
@@ -95,7 +115,7 @@ tool_timeout_ms = 1800000
 shell_timeout_ms = 300000
 max_parallel_tools = 4
 
-[modes."ctf@1".retry]
+[modes."arena@1".retry]
 model_max_attempts_per_call = 10
 tool_max_attempts_per_call = 3
 tool_outcome_policy = "agent_first"
@@ -104,22 +124,32 @@ max_delay_ms = 30000
 transport_base_delay_ms = 2000
 transport_max_delay_ms = 30000
 
-[modes."ctf@1".compaction]
+[modes."arena@1".compaction]
 enabled = true
 threshold_ratio = 0.72
 min_recent_steps = 4
 summary_timeout_ms = 180000
 
-[modes."ctf@1".sandbox]
+[modes."arena@1".sandbox]
 backend = "docker"
 scope = "per_run_and_worker"
-image = "ghcr.io/saturn-universe/saturn/saturn-sandbox:latest"
+# Optional ICS/PCAP/OT overlay image (build from docker/ics):
+# image = "polaris/saturn-sandbox-ics:latest"
+image = "polaris/saturn-sandbox-re:latest"
 network = "bridge"
 kvm = true
 cap_add = ["SYS_PTRACE"]
-tmpfs_size_mb = 512
+tmpfs_size_mb = 1024
+# Mount host wordlists/rules/tools read-only into worker sandboxes (Saturn 0.1.5-dev.3+):
+# readonly_mounts = [{ host_path = "/opt/wordlists", container_path = "/wordlists" }]
+readonly_mounts = []
+# Optional explicit container deliverable directories (Saturn 0.1.5-dev.6+):
+# Omitting `outputs` preserves all new/modified files + `deliverables/` (recommended for mixed CTF/Pentest).
+# Uncomment for heavy pentest engagements to archive only designated top-level paths:
+# outputs = ["deliverables", "targets", "reports"]
 snapshot_exclude = [
   ".saturn-gdb-cache",
+  ".saturn-re",
   "debs",
   "glibc223",
   "libcdir",
@@ -134,34 +164,44 @@ max_targets_per_run = 2
 max_concurrent_containers = 8
 allowed_target_capabilities = ["SYS_CHROOT"]
 
-[modes."ctf@1".sandbox.resources]
-cpus = 2
-memory_mb = 2048
-pids_limit = 256
-disk_soft_limit_mb = 8192
+[modes."arena@1".sandbox.resources]
+cpus = 4
+memory_mb = 8192
+pids_limit = 512
+disk_soft_limit_mb = 16384
 
-[modes."ctf@1".sandbox.retention]
+[modes."arena@1".sandbox.retention]
 mode = "ttl"
 ttl_hours = 24
 
-[modes."ctf@1".plugins.ctf]
+[modes."arena@1".plugins.arena]
 enabled = true
 entry = "./plugin/index.mjs"
 allowed_tools = [
-  "ctf_board_status",
-  "ctf_query_ledger",
-  "ctf_scan_workspace",
-  "ctf_board_init",
-  "ctf_board_register",
-  "ctf_board_update",
-  "ctf_record_fact",
-  "ctf_record_hypothesis",
-  "ctf_export_writeup",
-  "ctf_kernel_bootstrap",
-  "ctf_platform_connect",
-  "ctf_platform_sync",
-  "ctf_platform_instance",
-  "ctf_platform_submit",
+  "arena_board_status",
+  "arena_query_ledger",
+  "arena_scan_workspace",
+  "arena_board_init",
+  "arena_board_register",
+  "arena_board_update",
+  "arena_record_fact",
+  "arena_record_hypothesis",
+  "arena_record_finding",
+  "arena_add_access",
+  "arena_add_asset",
+  "arena_add_edge",
+  "arena_add_credential",
+  "arena_bind_c2",
+  "arena_set_objective",
+  "arena_report_export",
+  "arena_export_writeup",
+  "arena_kernel_bootstrap",
+  "arena_platform_connect",
+  "arena_platform_sync",
+  "arena_platform_state",
+  "arena_platform_writeup",
+  "arena_platform_instance",
+  "arena_platform_submit",
   "gdb_snapshot",
   "gdb_open",
   "gdb_break",
@@ -171,19 +211,28 @@ allowed_tools = [
   "gdb_close",
 ]
 read_only_tools = [
-  "ctf_board_status",
-  "ctf_query_ledger",
+  "arena_board_status",
+  "arena_query_ledger",
+  "arena_platform_state",
   "gdb_inspect",
 ]
 auto_approve_tools = [
-  "ctf_scan_workspace",
-  "ctf_board_init",
-  "ctf_board_register",
-  "ctf_board_update",
-  "ctf_record_fact",
-  "ctf_record_hypothesis",
-  "ctf_export_writeup",
-  "ctf_kernel_bootstrap",
+  "arena_scan_workspace",
+  "arena_board_init",
+  "arena_board_register",
+  "arena_board_update",
+  "arena_record_fact",
+  "arena_record_hypothesis",
+  "arena_record_finding",
+  "arena_add_access",
+  "arena_add_asset",
+  "arena_add_edge",
+  "arena_add_credential",
+  "arena_bind_c2",
+  "arena_set_objective",
+  "arena_report_export",
+  "arena_export_writeup",
+  "arena_kernel_bootstrap",
   "gdb_snapshot",
   "gdb_open",
   "gdb_break",
@@ -193,8 +242,8 @@ auto_approve_tools = [
   "gdb_close",
 ]
 
-[modes."ctf@1".plugins.ctf.config]
-max_active_challenges = 3
+[modes."arena@1".plugins.arena.config]
+max_active_challenges = 6
 max_helpers_per_challenge = 2
 board_port = 0
 coordinator_poll_interval_ms = 240000
@@ -202,9 +251,12 @@ auto_submit = false
 max_remote_instances = 1
 instance_cooldown_ms = 30000
 auto_stop_on_solve = true
-wiki_raw_dir = ".saturn-wiki/raw/ctf"
+wiki_raw_dir = ".saturn-wiki/raw/arena"
 # Optional local handoff to Knowledge Wiki across workspaces (Saturn v0.1.5-dev.5+).
 share_wiki_artifacts = false
 gdb_auto_patch_libc = true
 gdb_timeout_ms = 15000
 gdb_max_sessions_per_worker = 3
+envelope_tool_results = true
+guard_dispatch = true
+max_field_chars = 8000
